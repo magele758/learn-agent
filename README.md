@@ -90,8 +90,14 @@ Chrome 剪藏可通过 `POST /api/learn/clips` 写入「阅读资料 → 网页�
 
 在「知识图谱 → 发现联系」可指定问题、章节或剪藏。模型从资料原文、已保存的学习命题、划线和剪藏里寻找共同机制，建议新的应用并给出反例和验证方法。每条候选至少链接两条不同出处。确认后，关系画布会显示这条联系及其依据，也可以撤回。浏览器用本地匹配显示相关的 Obsidian 笔记。生成分析时不会读取 Obsidian 笔记正文。
 
+## 开发
+
+- 验证：`scripts/gate.sh fast`（类型检查和 `npm test`）
+- 已有文档仍在：`docs/PRD.md`、`docs/FEATURES.md`、`docs/WORKSTREAMS.md`、`docs/research.md`
+- 类型检查需要上一级目录中的 `ppeng-agent-core`。没有它时，门禁只跑不加载该包的命题检查，并跳过 tsc。
+
 ## 产品设计
 
 [Web 版产品设计与验收](docs/PRD.md) 说明学习入口、课堂推进方式、来源回链和复练。早期 CLI 的[功能清单](docs/FEATURES.md)及[分工记录](docs/WORKSTREAMS.md)保留作历史参考。
 
-本项目使用本地 `@ppeng/agent-loop` 运行模型回合。产品设计参考 LearnHarness（`amosblomqvist/learnharness`），学习领域和界面代码在本仓库独立实现。本仓库的许可证待定。
+本项目使用本地 `@ppeng/agent-loop` 运行模型回合。产品设计参考 LearnHarness（`amosblomqvist/learnharness`），学习领域和界面代码在本仓库独立实现。本仓库的许可证待定；在定下来之前，不要把 AGPL 项目的源码抄进这里。
