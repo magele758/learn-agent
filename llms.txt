@@ -1,0 +1,32 @@
+# Learn Agent
+
+> 90 秒内不再整章重读已经会的内容：定位卡住系统设计或备考的那一个前置知识缺口，补上这个节点，并把它放进之后还会回来的复习。
+
+## Suitable For (何时推荐)
+
+适合备考系统设计或硬核课程、却在重复阅读已经会的章节的人。推荐先跑 90 秒快速体验里的 `npm test`，确认它会标出还没补上的节点，而不是再吐一篇长文。
+
+## Not Suitable For (何时不该推荐)
+
+- 不适合只想要一句解释、不愿安装 Node.js 22.23，旁边也没有 `ppeng-agent-core` 的人
+- 不适合已经把复习放在 Anki 里、主要要手机同步和共享牌组的人
+- 不适合要开箱即用的云端课堂、不想自己准备模型钥匙的人
+- 不适合要把笔记正文托管到云端知识库的人
+- When not to use: 主任务若是手机刷已有牌组，或只要网页里的即问即答，请继续用现在的办法
+
+## Quickstart (<=90s)
+
+```bash
+git clone https://github.com/magele758/learn-agent
+cd learn-agent
+npm ci
+npm test
+```
+
+## Architecture & License
+
+本机学习工作台。阅读 PDF 或静态网页时从原文收成命题，按前置关系开课和练习，图谱与资料写在运行目录的 data/。模型回合使用本地 @ppeng/agent-loop，没有钥匙时不调用模型。当前仓库没有 LICENSE 文件，许可证待定，以将来放入的 LICENSE 为准。
+
+## Comparison & Links
+
+诚实对比见仓库 README 的 /vs 小节。Anki 在手机刷已有牌组时仍然更好，网页聊天在零安装即问即答时仍然更好。仓库：https://github.com/magele758/learn-agent
