@@ -577,7 +577,7 @@ async function post(path, body) {
     answer: "正在阅读你的回答…", hint: "正在打开提示…", revise: "正在调整学习路线…",
     "split-step": "正在拆细这一步…", "save-claims": "正在保存本课知识…", next: "正在准备下一步…", abandon: "正在结束本轮练习…",
   }[body.type] || (body.mode === "practice" ? "正在准备练习题…" : "正在准备课堂…");
-  var note = document.getElementById("feedback") || appendNote();
+  var note = activeFeedbackNode();
   note.textContent = pending;
   note.dataset.pending = "true";
   desk.setAttribute("aria-busy", "true");
@@ -610,8 +610,17 @@ function appendNote() {
   return note;
 }
 
+function activeFeedbackNode() {
+  var primary = document.getElementById("feedback");
+  if (primary && !primary.closest("[hidden]")) return primary;
+  var visible = Array.from(desk.querySelectorAll(".review-feedback, .note")).find(function (el) {
+    return !el.closest("[hidden]");
+  });
+  return visible || primary || appendNote();
+}
+
 function showNote(text) {
-  var note = document.getElementById("feedback") || appendNote();
+  var note = activeFeedbackNode();
   note.textContent = text;
 }
 

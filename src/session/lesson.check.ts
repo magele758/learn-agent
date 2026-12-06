@@ -787,6 +787,144 @@ async function auditEdgeCases(dir: string): Promise<void> {
   cyc = await act(dir, cyc, { type: "answer", promptId: String(cyc.promptId), answer: "先靠 8 米" }, splitCycleModel);
   const savedCyc = await act(dir, cyc, { type: "save-claims" }, splitCycleModel);
   check(savedCyc.claimsSaved === true, "clean split-step lesson failed to save");
+
+  // 4. installPlan across revisePlan: inserting an unheld prerequisite before reused chain must clear stale held/reused cascading;
+  //    free-goal revisePlan dropping a graph goalNodeId must remap unwritten probe so dropped stable node is NOT demoted;
+  //    confirming lesson.proposed succeeds even when proposed graph ID falls outside top-6; duplicate prerequisiteIds dedupe cleanly for split-step.
+  const subDir = path.join(dir, "revise-edges");
+  const g2 = emptyGraph("revise-edges");
+  g2.propositions.push(
+    { id: "prop-chain-a", text: "链式前置甲原理", status: "stable", evidence: ["独立答对"] },
+    { id: "prop-chain-b", text: "链式前置乙原理", status: "stable", evidence: ["独立答对"] },
+    { id: "prop-alt-learn", text: "链式替代学习命题", status: "learning", evidence: ["学习中"] },
+  );
+  await saveGraph(subDir, g2);
+  let revMode = "prepend-unheld";
+  const revModel = async (prompt: string): Promise<string> => {
+    const { task } = modelRequest(prompt);
+    if (task === "make-plan") {
+      return JSON.stringify({
+        changeReason: "复用链式前置",
+        goalNodeId: "draft-chain-goal",
+        nodes: [
+          { id: "prop-chain-a", label: "甲", text: "链式前置甲原理", prerequisiteIds: [] },
+          { id: "prop-chain-b", label: "乙", text: "链式前置乙原理", prerequisiteIds: ["prop-chain-a", "prop-chain-a"] },
+          { id: "draft-chain-goal", label: "终", text: "链式终极目标结论", prerequisiteIds: ["prop-chain-b", "prop-chain-b"] },
+        ],
+      });
+    }
+    if (task === "revise-plan") {
+      if (revMode === "prepend-unheld") {
+        return JSON.stringify({
+          changeReason: "先补前置",
+          goalNodeId: "draft-chain-goal",
+          nodes: [
+            { id: "draft-pre", label: "更早前置", text: "链式更早前置概念", prerequisiteIds: [] },
+            { id: "prop-chain-a", label: "甲", text: "链式前置甲原理", prerequisiteIds: ["draft-pre"] },
+            { id: "prop-chain-b", label: "乙", text: "链式前置乙原理", prerequisiteIds: ["prop-chain-a"] },
+            { id: "draft-chain-goal", label: "终", text: "链式终极目标结论", prerequisiteIds: ["prop-chain-b"] },
+          ],
+        });
+      }
+      if (revMode === "swap-to-alt") {
+        return JSON.stringify({
+          changeReason: "改用替代学习命题",
+          goalNodeId: "draft-chain-goal",
+          nodes: [
+            { id: "prop-alt-learn", label: "替代", text: "链式替代学习命题", prerequisiteIds: [] },
+            { id: "draft-chain-goal", label: "终", text: "链式终极目标结论", prerequisiteIds: ["prop-alt-learn"] },
+          ],
+        });
+      }
+    }
+    if (task === "split-step") {
+      return JSON.stringify({ changeReason: "拆出一步", subNodes: [{ id: "draft-dedup-sub", label: "拆步", text: "去重后拆出的小步" }] });
+    }
+    return complete(prompt);
+  };
+  let rv = await startStudy(subDir, { mode: "lesson", goal: "学习链式前置与链式替代命题" }, { complete: revModel });
+  rv = await act(subDir, rv, { type: "answer", promptId: String(rv.promptId), answer: "不清楚" }, revModel);
+  const beforeRev = (rv.plan as PlanView).nodes;
+  check(
+    beforeRev.some((n) => n.id === "prop-chain-a" && n.reused && n.state === "held") &&
+      beforeRev.some((n) => n.id === "prop-chain-b" && n.reused && n.state === "held"),
+    "initial reused chain did not mark both reused/held",
+  );
+  // 4a: prepend unheld draft-pre before prop-chain-a -> neither prop-chain-a nor prop-chain-b may stay held/reused!
+  revMode = "prepend-unheld";
+  const afterPrepend = await act(subDir, rv, { type: "revise", text: "先补前置" }, revModel);
+  const prepNodes = (afterPrepend.plan as PlanView).nodes;
+  check(
+    prepNodes.every((n) => !n.reused && n.state === "pending"),
+    `stale held/reused leaked after prepending unheld prereq: ${JSON.stringify(prepNodes)}`,
+  );
+
+  // 4b: duplicate prerequisiteIds in make-plan are deduplicated so split-step omitting prerequisiteIds succeeds
+  let rv3 = await startStudy(subDir, { mode: "lesson", goal: "学习链式前置与链式替代命题" }, { complete: revModel });
+  rv3 = await act(subDir, rv3, { type: "answer", promptId: String(rv3.promptId), answer: "不清楚" }, revModel);
+  rv3 = await act(subDir, rv3, { type: "continue" }, revModel);
+  rv3 = await act(subDir, rv3, { type: "split-step", promptId: String(rv3.promptId) }, revModel);
+  check(rv3.kind === "predict" && currentId(rv3) === "draft-dedup-sub", "split-step failed on deduplicated prerequisites");
+
+  // 4c: confirm lesson.proposed after proposed graph ID falls outside top-6 of retrievePriorContext
+  let rv2 = await startStudy(subDir, { mode: "lesson", goal: "学习链式前置与链式替代命题" }, { complete: revModel });
+  rv2 = await act(subDir, rv2, { type: "answer", promptId: String(rv2.promptId), answer: "不清楚" }, revModel);
+  revMode = "swap-to-alt";
+  rv2 = await act(subDir, rv2, { type: "revise", text: "换替代命题" }, revModel);
+  check(rv2.requiresPlanConfirmation === true, "dropping reused nodes did not request confirmation");
+  const flooded = await loadGraph(subDir);
+  for (let i = 0; i < 8; i += 1) {
+    flooded.propositions.push({
+      id: `prop-flood-${String(i)}`,
+      text: `学习链式前置与链式替代命题高分项${String(i)}`,
+      status: "stable",
+      evidence: [],
+    });
+  }
+  await saveGraph(subDir, flooded);
+  rv2 = await act(subDir, rv2, { type: "revise", text: "确认" }, revModel);
+  check((rv2.plan as PlanView).nodes.some((n) => n.id === "prop-alt-learn"), "confirming proposed plan failed when ID left top-6");
+
+  // 4d: free-goal revise dropping an existing graph goalNodeId must NOT demote the dropped graph proposition on save-claims
+  const dropDir = path.join(dir, "drop-goal");
+  const g3 = emptyGraph("drop-goal");
+  g3.propositions.push({ id: "prop-drop-stable", text: "保留稳定的既有原理", status: "stable", evidence: ["独立答对"] });
+  await saveGraph(dropDir, g3);
+  const dropModel = async (prompt: string): Promise<string> => {
+    const { task } = modelRequest(prompt);
+    if (task === "make-plan") {
+      return JSON.stringify({
+        changeReason: "先看既有原理",
+        goalNodeId: "prop-drop-stable",
+        nodes: [{ id: "prop-drop-stable", label: "既有", text: "保留稳定的既有原理", prerequisiteIds: [] }],
+      });
+    }
+    if (task === "revise-plan") {
+      return JSON.stringify({
+        changeReason: "改学新主题",
+        goalNodeId: "draft-fresh-goal",
+        nodes: [{ id: "draft-fresh-goal", label: "新目标", text: "全新的独立学习目标", prerequisiteIds: [] }],
+      });
+    }
+    return complete(prompt);
+  };
+  let dg = await startStudy(dropDir, { mode: "lesson", goal: "重温保留稳定的既有原理" }, { complete: dropModel });
+  dg = await act(dropDir, dg, { type: "answer", promptId: String(dg.promptId), answer: "答偏了" }, dropModel);
+  dg = await act(dropDir, dg, { type: "revise", text: "改学新主题" }, dropModel);
+  dg = await act(dropDir, dg, { type: "continue" }, dropModel);
+  dg = await act(dropDir, dg, { type: "answer", promptId: String(dg.promptId), answer: "预测" }, dropModel);
+  dg = await act(dropDir, dg, { type: "answer", promptId: String(dg.promptId), answer: "先靠 8 米" }, dropModel);
+  const dgSaved = await act(dropDir, dg, { type: "save-claims" }, dropModel);
+  check(dgSaved.claimsSaved === true, "revised free-goal lesson failed to save");
+  const g3After = await loadGraph(dropDir);
+  check(
+    g3After.propositions.find((p) => p.id === "prop-drop-stable")?.status === "stable",
+    "dropped existing goalNodeId was wrongly demoted on save-claims",
+  );
+  check(
+    Boolean(g3After.propositions.find((p) => p.text === "全新的独立学习目标")?.evidence.some((e) => e.startsWith("probe "))),
+    "remapped probe did not land on the revised goal proposition",
+  );
 }
 
 function nodeLabels(view: Record<string, unknown>): string[] {

@@ -271,6 +271,15 @@ function run(): void {
     practice({ id: "foreign", propositionId: "elsewhere", passed: false, confidence: "high", practicedAt: shift(-1) }),
   ], { reasoning: [ignored] }), NOW);
   check(item(isolated, "solo")?.priority === "fresh-check" && item(isolated, "solo")?.isDue === false, "another proposition's practice changed this item");
+
+  const fragileReset = buildReviewQueue(graphOf([
+    proposition("fragile-streak", "stable"),
+  ], [
+    practice({ id: "fs1", propositionId: "fragile-streak", passed: true, confidence: "low", practicedAt: shift(-2) }),
+    practice({ id: "fs2", propositionId: "fragile-streak", passed: true, confidence: "low", practicedAt: shift(-1) }),
+    practice({ id: "fs3", propositionId: "fragile-streak", passed: true, confidence: "medium", practicedAt: shift(0) }),
+  ]), NOW);
+  check(item(fragileReset, "fragile-streak")?.intervalDays === 1, `fragile passes inflated streak: intervalDays=${String(item(fragileReset, "fragile-streak")?.intervalDays)}`);
 }
 
 try {

@@ -88,7 +88,7 @@ function trailingIndependentPasses(history: TimedPractice[]): number {
   let streak = 0;
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const row = history[index]?.row;
-    if (!row || !row.passed || row.assisted === true) break;
+    if (!row || !row.passed || row.assisted === true || row.confidence === "low") break;
     streak += 1;
   }
   return streak;

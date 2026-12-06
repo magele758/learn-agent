@@ -807,7 +807,9 @@ function reviewStrip(queue) {
     row.append(element("span", "desk-review-text", item.text), reviewBadge(item));
     list.append(row);
   });
-  strip.append(head, list);
+  var note = element("p", "form-status review-feedback");
+  note.setAttribute("role", "status");
+  strip.append(head, list, note);
   return strip;
 }
 function documentReaderUrl(id, page) {

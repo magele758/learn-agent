@@ -369,12 +369,13 @@ async function revisePlan(
     ...prior.allowedExistingIds,
     ...(lesson.reusedIds ?? []).filter((id) => graphIds.has(id)),
     ...lesson.nodes.map((node) => node.id).filter((id) => graphIds.has(id)),
+    ...(proposed ? proposed.nodes.map((node) => node.id).filter((id) => graphIds.has(id)) : []),
   ]);
   if (session.targetId) allowedExistingIds.add(session.targetId);
   if (proposed) {
     validatePlan(proposed.nodes, proposed.goalNodeId, graphIds, allowedExistingIds);
     assertAcyclicWithGraph(proposed.nodes, graph);
-    remapUnwrittenProbeRecords(lesson, proposed.nodes, proposed.goalNodeId, graph.propositions);
+    remapUnwrittenProbeRecords(lesson, proposed.nodes, proposed.goalNodeId, session.targetId);
     installPlan(lesson, proposed, prior.reusedStableIds, session.targetId, graph);
     lesson.proposed = null;
     lesson.currentId = nextTeachId(lesson);
@@ -406,7 +407,7 @@ async function revisePlan(
     await saveSession(dir, session);
     return;
   }
-  remapUnwrittenProbeRecords(lesson, draft.nodes, draft.goalNodeId, graph.propositions);
+  remapUnwrittenProbeRecords(lesson, draft.nodes, draft.goalNodeId, session.targetId);
   installPlan(lesson, draft, prior.reusedStableIds, session.targetId, graph);
   lesson.currentId = nextTeachId(lesson);
   session.transcript.push(tutor(draft.changeReason));
@@ -638,7 +639,9 @@ async function saveClaims(dir: string, session: StudySession, action: StudyActio
     const fallbackGoalId = idMap.get(lesson.goalNodeId) ?? lesson.goalNodeId;
     const propositionId =
       idMap.get(record.propositionId) ??
-      (graphHas(graph.propositions, record.propositionId) ? record.propositionId : fallbackGoalId);
+      (record.propositionId === session.targetId && graphHas(graph.propositions, record.propositionId)
+        ? record.propositionId
+        : fallbackGoalId);
     if (record.kind === "probe") {
       operations.push({
         kind: "probe",
@@ -835,11 +838,12 @@ async function publishProblem(
     return;
   }
   const proposition = requireProposition(propositions, propositionId);
+  const sources = proposition.sources ?? [];
   const drafted = await askModel(
     "practice-problem",
     {
       propositionId,
-      forbidden: [proposition.text, session.goal].filter((item) => item.trim() !== ""),
+      forbidden: [proposition.text, session.goal, ...sources.map((source) => source.quote)].filter((item) => item.trim() !== ""),
       avoid: practice.askedPrompts,
     },
     options,
@@ -848,7 +852,6 @@ async function publishProblem(
   const solution = requireText(drafted, "solution");
   const rubric = requireText(drafted, "rubric");
   const hint = requireText(drafted, "hint");
-  const sources = proposition.sources ?? [];
   const secrets = practiceSecrets(proposition.text, solution, session.goal, sources);
   if (drafted.propositionId !== propositionId) throw new StudyError(503, "题目没有落在选定的命题上");
   if (containsSecret(prompt, secrets) || containsSecret(hint, secrets)) {
@@ -1206,10 +1209,11 @@ function readNode(value: unknown, propositions: Proposition[], fallbackTexts: Ma
 
 function readPrerequisiteIds(value: unknown): string[] {
   if (!Array.isArray(value)) throw new StudyError(503, "计划不成立");
-  return value.map((item) => {
+  const items = value.map((item) => {
     if (typeof item !== "string" || item.trim() === "") throw new StudyError(503, "计划不成立");
     return item.trim();
   });
+  return [...new Set(items)];
 }
 
 function validatePlan(nodes: DraftNode[], goalNodeId: string, graphIds: Set<string>, allowedExistingIds: Set<string>): void {
@@ -1275,6 +1279,7 @@ function installPlan(
   targetId: string | undefined,
   graph: Graph,
 ): void {
+  const previousReused = new Set(lesson.reusedIds ?? []);
   lesson.nodes = draft.nodes;
   lesson.goalNodeId = draft.goalNodeId;
   lesson.changeReason = draft.changeReason;
@@ -1284,11 +1289,12 @@ function installPlan(
     graph.propositions.filter((item) => item.status === "stable").map((item) => item.id),
   );
   const candidateReused = new Set(
-    [...(lesson.reusedIds ?? []), ...reusedStableIds].filter(
+    [...previousReused, ...reusedStableIds].filter(
       (id) => id !== targetId && id !== draft.goalNodeId && nodeIds.has(id) && stableInGraph.has(id),
     ),
   );
-  lesson.heldIds = lesson.heldIds.filter((id) => nodeIds.has(id));
+  // Previously auto-reused nodes must re-qualify against current graph status and revised prerequisites.
+  lesson.heldIds = lesson.heldIds.filter((id) => nodeIds.has(id) && !previousReused.has(id));
   const heldSet = new Set(lesson.heldIds);
   const reusedIds: string[] = [];
   for (const node of topo(draft.nodes)) {
@@ -1318,7 +1324,11 @@ function compactText(value: string): string {
 
 function assertAcyclicWithGraph(nodes: readonly DraftNode[], graph: Graph): void {
   const byId = new Map(graph.propositions.map((item) => [item.id, item]));
-  const byCompact = new Map(graph.propositions.map((item) => [compactText(item.text), item.id]));
+  const byCompact = new Map<string, string>();
+  for (const item of graph.propositions) {
+    const key = compactText(item.text);
+    if (!byCompact.has(key)) byCompact.set(key, item.id);
+  }
   const canonical = new Map<string, string>();
   const seenCanonical = new Set<string>();
   const seenText = new Set<string>();
@@ -1382,12 +1392,12 @@ function remapUnwrittenProbeRecords(
   lesson: LessonState,
   nextNodes: readonly DraftNode[],
   nextGoalNodeId: string,
-  propositions: readonly Proposition[],
+  targetId: string | undefined,
 ): void {
   const nextIds = new Set(nextNodes.map((node) => node.id));
   for (const record of lesson.records) {
     if (record.kind !== "probe" || record.written) continue;
-    if (!nextIds.has(record.propositionId) && !propositions.some((item) => item.id === record.propositionId)) {
+    if (!nextIds.has(record.propositionId) && record.propositionId !== targetId) {
       record.propositionId = nextGoalNodeId;
     }
   }
@@ -1450,9 +1460,10 @@ function practiceSecrets(
 }
 
 function containsSecret(prompt: string, secrets: string[]): boolean {
-  const folded = prompt.toLowerCase().replace(/\s+/g, "");
+  const fold = (value: string) => value.toLowerCase().replace(/[\s`*_~]+/g, "");
+  const folded = fold(prompt);
   return secrets.some((secret) => {
-    const cleaned = secret.toLowerCase().replace(/\s+/g, "");
+    const cleaned = fold(secret);
     return cleaned !== "" && folded.includes(cleaned);
   });
 }
