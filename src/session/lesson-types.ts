@@ -1,5 +1,5 @@
 import type { StudyBatch } from "../graph/study-write.ts";
-import type { PropositionSource } from "../graph/types.ts";
+import type { CalibrationTag, ConfidenceLevel, PropositionSource, PropositionStatus } from "../graph/types.ts";
 
 export class StudyError extends Error {
   readonly status: number;
@@ -16,7 +16,16 @@ export type PracticeKind = "problem" | "practice-result" | "practice-end";
 export type ViewKind = LessonKind | PracticeKind;
 export type PlanState = "held" | "pending" | "current" | "checked";
 export type Verdict = "held" | "gap" | "unclear";
-export type Confidence = "low" | "medium" | "high";
+export type Confidence = ConfidenceLevel;
+export type { CalibrationTag };
+
+export interface PriorContextItem {
+  id: string;
+  text: string;
+  status: PropositionStatus;
+  evidenceSummary: string;
+  relation: "prerequisite" | "related";
+}
 
 export interface Origin {
   documentId: string;
@@ -35,6 +44,7 @@ export interface PlanNode {
   label: string;
   prerequisiteIds: string[];
   state: PlanState;
+  reused?: boolean;
 }
 
 export interface PlanView {
@@ -71,6 +81,9 @@ export interface StepRecord {
   because: string;
   checkAnswer: string;
   checkReason: string;
+  thinking?: string;
+  confidence?: Confidence;
+  calibration?: CalibrationTag;
   written: boolean;
 }
 
@@ -90,6 +103,8 @@ export interface LessonState {
   checkedIds: string[];
   blockedStepId: string | null;
   proposed: { changeReason: string; goalNodeId: string; nodes: DraftNode[] } | null;
+  priorContext?: PriorContextItem[];
+  reusedIds?: string[];
   records: LessonRecord[];
   sources: PropositionSource[];
 }
@@ -114,6 +129,9 @@ export interface PracticeResultBody {
   feedback: string;
   solution: string;
   propositionId: string;
+  thinking?: string;
+  confidence?: Confidence;
+  calibration?: CalibrationTag;
   sources: PropositionSource[];
 }
 
@@ -169,7 +187,7 @@ export type StudyRequest = LessonRequest | PracticeRequest;
 export interface StudyAction {
   requestId: string;
   revision: number;
-  type: "answer" | "hint" | "continue" | "revise" | "save-claims" | "next" | "abandon";
+  type: "answer" | "hint" | "continue" | "revise" | "split-step" | "save-claims" | "next" | "abandon";
   promptId?: string;
   answer?: string;
   thinking?: string;
