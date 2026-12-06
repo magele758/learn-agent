@@ -153,6 +153,25 @@ async function main(): Promise<void> {
     for (const secret of secrets) {
       check(hidden.every((body) => !body.includes(secret)), `practice leaked ${secret}`);
     }
+    const queue = await fetch(`${reader.url}api/learn/review-queue`);
+    const queueBody = (await queue.json()) as Record<string, unknown>;
+    check(queue.status === 200, `review-queue status=${String(queue.status)}`);
+    check(
+      typeof queueBody.generatedAt === "string" && typeof queueBody.dueCount === "number" &&
+        typeof queueBody.urgentCount === "number" && Array.isArray(queueBody.items),
+      "review-queue shape is wrong",
+    );
+    const split = await fetch(`${reader.url}api/learn/sessions/${encodeURIComponent(String(hint.payload.id))}/actions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "req-split-step", revision: hint.payload.revision, type: "split-step", promptId: hint.payload.promptId }),
+    });
+    check(split.status === 409, `split-step outside lesson status=${String(split.status)}`);
+    const learnJs = await (await fetch(`${reader.url}learn.js`)).text();
+    for (const text of ["拆细这一步", "split-step", "写下思考过程与把握度（可选）", "记录思路与把握度（可选）", "图谱已掌握", "已复用的图谱前置", "高把握答错 · 优先纠偏", "低把握通过 · 建议隔日再巩固"]) {
+      check(learnJs.includes(text), `learn.js is missing ${text}`);
+    }
+    check(!/innerHTML/.test(learnJs), "learn.js writes innerHTML");
     const locked = await fetch(
       `${reader.url}learn/source?session=${encodeURIComponent(String(practice.payload.id))}&problem=${encodeURIComponent(String(practice.payload.promptId))}&annotation=${encodeURIComponent(alpha.id)}`,
       { redirect: "manual" },

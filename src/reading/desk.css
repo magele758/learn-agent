@@ -128,3 +128,35 @@
   .desk-goal-form {grid-template-columns:1fr;}
   .desk-goal-form .desk-primary {justify-self:start;}
 }
+.desk-review, .review-banner {
+  --review-rust: var(--desk-rust, #984830);
+  --review-rule: var(--desk-rule, #d7d3c8);
+  --review-ink: var(--desk-ink, #282820);
+  --review-muted: var(--desk-muted, #68675e);
+}
+.desk-review { max-width:1210px; margin:0 auto clamp(28px,3vw,48px); border-top:1px solid var(--review-ink); padding-top:15px; }
+.desk-review-head { display:flex; justify-content:space-between; align-items:baseline; gap:14px; flex-wrap:wrap; margin:0 0 6px; }
+.desk-review-head h2 { font:600 clamp(20px,1.5vw,25px)/1.3 var(--desk-serif,"Baskervville",Georgia,"Songti SC",serif); letter-spacing:-.03em; color:var(--review-ink); }
+.review-start {
+  background:var(--review-rust); color:#fff; border:1px solid var(--review-rust); border-radius:3px;
+  padding:7px 14px; min-height:34px; font-size:13px; font-weight:550;
+}
+.review-start:hover { background:#763a28; border-color:#763a28; }
+.desk-review-list { margin:0; padding:0; list-style:none; }
+.desk-review-list li { display:flex; justify-content:space-between; align-items:baseline; gap:14px; padding:10px 0; border-bottom:1px solid var(--review-rule); }
+.desk-review-text { min-width:0; font:500 clamp(15px,1.15vw,18px)/1.45 var(--desk-serif,"Baskervville",Georgia,"Songti SC",serif); overflow-wrap:anywhere; }
+.review-badge {
+  flex:none; display:inline-flex; padding:1px 8px; border:1px solid var(--review-rule); border-radius:2px;
+  color:var(--review-muted); font-size:11px; line-height:1.6; font-weight:550; white-space:nowrap;
+}
+.review-badge.urgent-repair { color:var(--desk-rust,#984830); border-color:var(--desk-rust,#984830); background:#f6ece6; }
+.review-badge.assisted-retest { color:#805c2e; background:#f5ecd7; border-color:#eadfc3; }
+.review-banner {
+  display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap;
+  margin:0 0 18px; padding:11px 15px; border-left:3px solid var(--review-rust); background:#f6efe9;
+}
+.review-banner-text { margin:0; color:var(--review-ink); font-size:14px; font-weight:600; }
+.practice-choice > span.review-badge:not(.badge) { flex:none; margin-left:auto; }
+@media (max-width:670px) {
+  .desk-review-list li { flex-direction:column; align-items:flex-start; gap:5px; }
+}
