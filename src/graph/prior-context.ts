@@ -53,6 +53,10 @@ const STOPWORDS = new Set([
   "those", "through", "to", "too", "under", "until", "up", "very", "was", "we", "were", "what",
   "when", "where", "which", "while", "who", "whom", "why", "will", "with", "would", "you", "your",
   "yours",
+  "什么", "为什", "什么", "如何", "怎么", "怎样", "可以", "能够", "应该", "需要", "必须", "不会",
+  "不能", "不是", "就是", "没有", "已经", "因为", "所以", "如果", "但是", "而且", "或者", "以及",
+  "一个", "这个", "那个", "这些", "那些", "我们", "你们", "他们", "它们", "自己", "进行", "通过",
+  "使用", "作为", "对于", "关于", "时候", "问题", "方法", "方式", "过程", "情况", "相关", "其中",
 ]);
 
 interface Candidate {
@@ -100,7 +104,10 @@ function tokenize(text: string): Set<string> {
       tokens.add(run);
       continue;
     }
-    for (let index = 0; index < run.length - 1; index += 1) tokens.add(run.slice(index, index + 2));
+    for (let index = 0; index < run.length - 1; index += 1) {
+      const bigram = run.slice(index, index + 2);
+      if (!STOPWORDS.has(bigram)) tokens.add(bigram);
+    }
   }
   return tokens;
 }

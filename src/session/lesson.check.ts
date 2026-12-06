@@ -35,6 +35,7 @@ async function main(): Promise<void> {
     await crossSessionReuse(path.join(dir, "reuse"));
     await splitStepsAndCheckCalibration(path.join(dir, "split"));
     await adaptiveHintAndPracticeCalibration(path.join(dir, "adaptive"));
+    await auditEdgeCases(path.join(dir, "audit-edges"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -692,6 +693,100 @@ async function adaptiveHintAndPracticeCalibration(dir: string): Promise<void> {
     check(saved?.calibration === calibration && saved.thinking === result.thinking && saved.confidence === confidence, "practice calibration data did not reach the graph");
     if (calibration !== "calibrated") view = await start();
   }
+}
+
+async function auditEdgeCases(dir: string): Promise<void> {
+  // 1. Adaptive hint must not disclose proposition text, source quote, or case-variant solution.
+  const quoteSecret = "Secret Source Quote Alpha";
+  const graph = emptyGraph("audit-edge");
+  graph.propositions.push(
+    {
+      id: "prop-secret-claim",
+      text: "主张-靠泊吃水规则",
+      status: "learning",
+      evidence: [],
+      sources: [{ documentId: "doc-1", page: 1, quote: quoteSecret, annotationId: "ann-1" }],
+    },
+    { id: "prop-cycle-child", text: "下游依赖命题", status: "stable", evidence: [] },
+    { id: "prop-cycle-parent", text: "上游目标命题", status: "unknown", evidence: [] },
+    { id: "prop-reused-stable", text: "历史已掌握的前置原理", status: "stable", evidence: ["已掌握"] },
+  );
+  graph.dependencies.push({ id: "dep-1", prerequisiteId: "prop-cycle-parent", targetId: "prop-cycle-child" });
+  await saveGraph(dir, graph);
+
+  let leakHint = "提示里藏了 主张-靠泊吃水规则";
+  const hintModel = async (prompt: string): Promise<string> => {
+    const { task } = modelRequest(prompt);
+    if (task === "practice-hint") return JSON.stringify({ hint: leakHint });
+    return complete(prompt);
+  };
+  let practiceView = await startStudy(dir, { mode: "practice", propositionIds: ["prop-secret-claim"] }, { complete: hintModel });
+  for (const leaky of [
+    "不要忘了 主张-靠泊吃水规则",
+    `参考原文 ${quoteSecret.toLowerCase()}`,
+    `答案是 ${SOLUTION.toUpperCase()}`,
+  ]) {
+    leakHint = leaky;
+    practiceView = await act(dir, practiceView, { type: "hint", promptId: String(practiceView.promptId), thinking: "卡住了" }, hintModel);
+    check(practiceView.hint === "看看水面下的部分", `adaptive hint leaked secret: ${String(practiceView.hint)}`);
+  }
+
+  // 2. Reused stable proposition chosen as free-goal goalNodeId must NEVER be marked reused/skipped.
+  const freeGoalModel = async (prompt: string): Promise<string> => {
+    const { task } = modelRequest(prompt);
+    if (task === "make-plan") {
+      return JSON.stringify({
+        changeReason: "直接复盘前置原理",
+        goalNodeId: "prop-reused-stable",
+        nodes: [{ id: "prop-reused-stable", label: "前置原理", text: "历史已掌握的前置原理", prerequisiteIds: [] }],
+      });
+    }
+    return complete(prompt);
+  };
+  const freeLesson = await startStudy(dir, { mode: "lesson", goal: "重温历史已掌握的前置原理" }, { complete: freeGoalModel });
+  const freePlanned = await act(dir, freeLesson, { type: "answer", promptId: String(freeLesson.promptId), answer: "还不太确定" }, freeGoalModel);
+  const freeNodes = (freePlanned.plan as PlanView).nodes;
+  check(!freeNodes.some((n) => n.id === "prop-reused-stable" && n.reused), "goalNodeId was erroneously marked reused");
+  const freeStarted = await act(dir, freePlanned, { type: "continue" }, freeGoalModel);
+  check(freeStarted.kind === "predict", `free-goal lesson skipped teaching: ${String(freeStarted.kind)}`);
+
+  // 3. split-step must reject duplicate text or text that aliases an existing graph dependent (which would cause 409 cycle on save-claims).
+  let splitSubText = "上游目标命题";
+  const splitCycleModel = async (prompt: string): Promise<string> => {
+    const { task } = modelRequest(prompt);
+    if (task === "make-plan") {
+      return JSON.stringify({
+        changeReason: "先学上游目标命题",
+        goalNodeId: "prop-cycle-parent",
+        nodes: [{ id: "prop-cycle-parent", label: "上游目标", text: "上游目标命题", prerequisiteIds: [] }],
+      });
+    }
+    if (task === "split-step") {
+      return JSON.stringify({
+        changeReason: "拆一步",
+        subNodes: [{ id: "draft-bad-sub", label: "坏拆分", text: splitSubText }],
+      });
+    }
+    return complete(prompt);
+  };
+  let cyc = await startStudy(dir, { mode: "lesson", goal: "学上游目标命题", targetId: "prop-cycle-parent" }, { complete: splitCycleModel });
+  cyc = await act(dir, cyc, { type: "answer", promptId: String(cyc.promptId), answer: "不确定" }, splitCycleModel);
+  cyc = await act(dir, cyc, { type: "continue" }, splitCycleModel);
+  // 3a: duplicate of current node text
+  splitSubText = "上游目标命题";
+  await rejects(act(dir, cyc, { type: "split-step", promptId: String(cyc.promptId) }, splitCycleModel), 503);
+  // 3b: aliases existing graph child that depends on prop-cycle-parent -> would cycle on save-claims
+  splitSubText = "下游依赖命题";
+  await rejects(act(dir, cyc, { type: "split-step", promptId: String(cyc.promptId) }, splitCycleModel), 503);
+  // 3c: clean distinct split succeeds and saves cleanly
+  splitSubText = "全新且无环的前置小步陈述";
+  cyc = await act(dir, cyc, { type: "split-step", promptId: String(cyc.promptId) }, splitCycleModel);
+  cyc = await act(dir, cyc, { type: "answer", promptId: String(cyc.promptId), answer: "预测1" }, splitCycleModel);
+  cyc = await act(dir, cyc, { type: "answer", promptId: String(cyc.promptId), answer: "先靠 8 米" }, splitCycleModel);
+  cyc = await act(dir, cyc, { type: "answer", promptId: String(cyc.promptId), answer: "预测2" }, splitCycleModel);
+  cyc = await act(dir, cyc, { type: "answer", promptId: String(cyc.promptId), answer: "先靠 8 米" }, splitCycleModel);
+  const savedCyc = await act(dir, cyc, { type: "save-claims" }, splitCycleModel);
+  check(savedCyc.claimsSaved === true, "clean split-step lesson failed to save");
 }
 
 function nodeLabels(view: Record<string, unknown>): string[] {

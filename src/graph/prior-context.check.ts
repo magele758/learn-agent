@@ -320,6 +320,12 @@ function run(): void {
   );
   check(idsOf(noTarget.items).join(",") === "child", `targetless walk=${idsOf(noTarget.items).join(",")}`);
   check(noTarget.items[0]?.relation === "related", "dependency was treated as a prerequisite without a target");
+
+  const cjkGlueOnly = retrievePriorContext(
+    graphOf([proposition("ocean", "因为海面温差大，所以需要考虑温跃层", "stable")]),
+    { goal: "为什么需要复用 KV 缓存" },
+  );
+  check(cjkGlueOnly.items.length === 0, `cjk stopwords matched unrelated proposition: ${idsOf(cjkGlueOnly.items).join(",")}`);
 }
 
 try {
