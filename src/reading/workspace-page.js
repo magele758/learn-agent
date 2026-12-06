@@ -758,7 +758,13 @@ async function startSession(body) {
   void refreshRailSessions();
 }
 
-var reviewReasons = { "urgent-repair": "高把握答错", "assisted-retest": "借助提示", "due-review": "间隔到期", "fresh-check": "尚未复练" };
+function reviewBadgeLabel(item) {
+  if (item.priority === "urgent-repair") return item.calibration === "overconfident" ? "高把握答错" : "待纠偏重练";
+  if (item.priority === "assisted-retest") return item.calibration === "fragile" ? "低把握待巩固" : "借助提示待复测";
+  if (item.priority === "due-review") return "间隔到期";
+  if (item.priority === "fresh-check") return item.isDue ? "已学待验" : "未练习";
+  return "暂未到期";
+}
 async function readReviewQueue() {
   try {
     var queue = await readData("/api/learn/review-queue");
@@ -772,7 +778,7 @@ function dueReviewItems(queue) {
   });
 }
 function reviewBadge(item) {
-  var node = element("span", "review-badge " + item.priority, reviewReasons[item.priority] || item.reason);
+  var node = element("span", "review-badge " + item.priority, reviewBadgeLabel(item));
   if (item.reason) node.title = item.reason;
   return node;
 }

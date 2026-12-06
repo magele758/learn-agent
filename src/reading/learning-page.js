@@ -184,7 +184,12 @@ function renderLesson(view, input) {
       sendAnswer(view, answer.value, thinking.value, confidence.querySelector(":checked")?.value);
     }));
     if (view.kind !== "probe") {
-      var split = button("拆细这一步", function () { sendAction(view, { type: "split-step", promptId: view.promptId }); }, true);
+      var split = button("拆细这一步", function () {
+        var req = { type: "split-step", promptId: view.promptId };
+        var detail = (thinking.value || "").trim() || (answer.value || "").trim();
+        if (detail) req.text = detail;
+        sendAction(view, req);
+      }, true);
       split.className = "quiet split-step";
       actions.append(split);
     }
@@ -317,7 +322,7 @@ function renderProblem(view, input) {
       sendAction(view, request);
     }, true));
   }
-  actions.append(button("我想不起来", function () { sendAnswer(view, "我想不起来", reasoning.thinking.value, reasoning.confidence.querySelector(":checked")?.value); }, true));
+  actions.append(button("我想不起来", function () { sendAnswer(view, "我想不起来", reasoning.thinking.value); }, true));
   card.append(actions);
   desk.append(card);
   card.append(appendNote());
