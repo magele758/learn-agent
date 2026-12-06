@@ -694,7 +694,7 @@ async function actPractice(
     if (practice.phase !== "problem" || !problem) throw new StudyError(409, "现在不能提示");
     requirePrompt(action, problem.promptId);
     await adaptPracticeHint(dir, session, problem, action, options);
-    problem.hintShown = true;
+    if (problem.hint) problem.hintShown = true;
     accept(session, action);
     await saveSession(dir, session);
     return;

@@ -746,19 +746,36 @@ async function auditEdgeCases(dir: string): Promise<void> {
   const hintedLegacy = await act(dir, reopenedLegacy, { type: "hint", promptId: String(reopenedLegacy.promptId) }, hintModel);
   check(typeof hintedLegacy.hint === "string" && !String(hintedLegacy.hint).includes(SOLUTION), "legacy hint action disclosed leaky baseHint");
 
-  // 1c. Even if a legacy problem's solution appears inside SAFE_HINT_FALLBACK itself (e.g. "关键条件"), never return it.
-  const collisionPractice = await loadSession(dir, legacyPractice.id);
+  // 1c. Even if a legacy problem's solution appears inside SAFE_HINT_FALLBACK itself (e.g. "关键条件"), never return it,
+  //     and a first hint request that suppresses the hint must NOT mark the subsequent answer as assisted.
+  const freshCollision = await startStudy(dir, { mode: "practice", propositionIds: ["prop-secret-claim"] }, { complete: hintModel });
+  const collisionPractice = await loadSession(dir, String(freshCollision.id));
   if (collisionPractice.practice?.problem) {
     collisionPractice.practice.problem.solution = "关键条件";
     collisionPractice.practice.problem.hint = "旧提示包含 关键条件";
     delete (collisionPractice.practice.problem as { baseHint?: string }).baseHint;
-    collisionPractice.practice.problem.hintShown = true;
+    collisionPractice.practice.problem.hintShown = false;
     await writeFile(sessionFile(dir, collisionPractice.id), `${JSON.stringify(collisionPractice)}\n`);
   }
-  const reopenedCollision = await readStudy(dir, collisionPractice.id);
-  check(!("hint" in reopenedCollision), `fallback disclosed colliding solution on reopen: ${String(reopenedCollision.hint)}`);
-  const hintedCollision = await act(dir, reopenedCollision, { type: "hint", promptId: String(reopenedCollision.promptId) }, hintModel);
+  const hintedCollision = await act(dir, freshCollision, { type: "hint", promptId: String(freshCollision.promptId) }, hintModel);
   check(!("hint" in hintedCollision), `fallback disclosed colliding solution on hint action: ${String(hintedCollision.hint)}`);
+  const collisionAnswered = await act(
+    dir,
+    hintedCollision,
+    { type: "answer", promptId: String(hintedCollision.promptId), answer: "关键条件", confidence: "high" },
+    hintModel,
+  );
+  check(collisionAnswered.passed === true && collisionAnswered.assisted === false, "suppressed hint wrongly marked answer as assisted");
+  const reopenCollision = await loadSession(dir, String(legacyPractice.id));
+  if (reopenCollision.practice?.problem) {
+    reopenCollision.practice.problem.solution = "关键条件";
+    reopenCollision.practice.problem.hint = "旧提示包含 关键条件";
+    delete (reopenCollision.practice.problem as { baseHint?: string }).baseHint;
+    reopenCollision.practice.problem.hintShown = true;
+    await writeFile(sessionFile(dir, reopenCollision.id), `${JSON.stringify(reopenCollision)}\n`);
+  }
+  const reopenedCollision = await readStudy(dir, reopenCollision.id);
+  check(!("hint" in reopenedCollision), `fallback disclosed colliding solution on reopen: ${String(reopenedCollision.hint)}`);
 
   // 2. Reused stable proposition chosen as free-goal goalNodeId must NEVER be marked reused/skipped.
   const freeGoalModel = async (prompt: string): Promise<string> => {
