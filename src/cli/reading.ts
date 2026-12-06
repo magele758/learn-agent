@@ -12,6 +12,7 @@ const VALUE_FLAGS = new Set([
   "--id",
   "--question",
   "--port",
+  "--host",
 ]);
 
 export type ReadingCommand =
@@ -20,7 +21,8 @@ export type ReadingCommand =
   | { kind: "highlight"; dir: string; documentId: string; page: number; quote: string; note?: string }
   | { kind: "highlights"; dir: string; documentId?: string }
   | { kind: "ask"; dir: string; annotationId: string; question: string }
-  | { kind: "read"; dir: string; documentId: string; port: number };
+  | { kind: "learn"; dir: string; documentId?: string; port: number; host: string }
+  | { kind: "read"; dir: string; documentId: string; port: number; host: string };
 
 export function usageText(): string {
   return [
@@ -30,7 +32,8 @@ export function usageText(): string {
     "       highlight --doc <id> --page <n> --quote <text> [--note <text>] [--dir dir]",
     "       highlights [--doc <id>] [--dir dir]",
     "       ask --id <annotationId> --question <text> [--dir dir]",
-    "       read --doc <id> [--port 4173] [--dir dir]",
+    "       learn [--doc <id>] [--port 4173] [--host 127.0.0.1] [--dir dir]",
+    "       read --doc <id> [--port 4173] [--host 127.0.0.1] [--dir dir]",
   ].join("\n");
 }
 
@@ -73,15 +76,18 @@ export function parseReadingCommand(argv: readonly string[]): ReadingCommand {
         annotationId: requireFlag(flags, "--id"),
         question: requireFlag(flags, "--question"),
       };
+    case "learn":
     case "read": {
       rejectExtra(positionals, 1);
       const port = flags.get("--port");
-      return {
-        kind: "read",
+      const host = flags.get("--host");
+      const options = {
         dir,
-        documentId: requireFlag(flags, "--doc"),
         port: port === undefined ? 4173 : parsePort(port),
+        host: host === undefined ? "127.0.0.1" : parseHost(host),
       };
+      if (name === "learn") return { kind: "learn", documentId: flags.get("--doc"), ...options };
+      return { kind: "read", documentId: requireFlag(flags, "--doc"), ...options };
     }
     default:
       throw new Error(usageText());
@@ -105,6 +111,7 @@ export async function executeReadingCommand(command: ReadingCommand): Promise<vo
     case "ask":
       await printAsk(command);
       return;
+    case "learn":
     case "read":
       await printRead(command);
       return;
@@ -166,6 +173,11 @@ function parsePort(raw: string): number {
   const port = Number(raw);
   if (!Number.isSafeInteger(port) || port > 65535) throw new Error("invalid --port");
   return port;
+}
+
+function parseHost(raw: string): string {
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,252})$/.test(raw)) throw new Error("invalid --host");
+  return raw;
 }
 
 async function printImport(command: Extract<ReadingCommand, { kind: "import-pdf" }>): Promise<void> {
@@ -241,12 +253,17 @@ async function printAsk(command: Extract<ReadingCommand, { kind: "ask" }>): Prom
   console.log(answer);
 }
 
-async function printRead(command: Extract<ReadingCommand, { kind: "read" }>): Promise<void> {
-  await loadDocument(command.dir, command.documentId);
+async function printRead(command: Extract<ReadingCommand, { kind: "read" | "learn" }>): Promise<void> {
+  const { documentId } = command;
+  if (documentId !== undefined) {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(documentId)) throw new Error("invalid --doc");
+    await loadDocument(command.dir, documentId);
+  }
   const reader = await startReader({
     dir: command.dir,
-    documentId: command.documentId,
+    documentId,
     port: command.port,
+    host: command.host,
   });
-  console.log(reader.url);
+  console.log(command.kind === "learn" ? reader.url + "learn" : reader.url);
 }

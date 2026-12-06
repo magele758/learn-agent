@@ -13,3 +13,5 @@ export async function loadAgentLoop(): Promise<{ ok: true } | { ok: false; reaso
     return { ok: false, reason };
   }
 }
+
+export { completeWithLearnLoop } from "../agent/learn-loop.ts";

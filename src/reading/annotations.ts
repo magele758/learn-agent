@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Annotation, AnnotationTurn, ReadingDocument } from "./types.ts";
+import type { Annotation, AnnotationStatus, AnnotationTurn, ReadingDocument } from "./types.ts";
 
 export function annotationsFile(dir: string): string {
   return path.join(dir, "data", "reading", "annotations.json");
@@ -23,6 +23,28 @@ function requirePage(page: number): void {
   }
 }
 
+function annotationStatus(value: unknown): AnnotationStatus | undefined {
+  if (value === "thinking" || value === "mastered" || value === "distilled") return value;
+  return undefined;
+}
+
+function requireStatus(status: AnnotationStatus): AnnotationStatus {
+  const parsed = annotationStatus(status);
+  if (!parsed) throw new Error(`invalid annotation status: ${String(status)}`);
+  return parsed;
+}
+
+function normalizeAnnotation(value: unknown): Annotation {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value as Annotation;
+  const raw = value as Annotation;
+  return {
+    ...raw,
+    status: annotationStatus(raw.status) ?? "thinking",
+    pinnedNote: typeof raw.pinnedNote === "string" ? raw.pinnedNote : "",
+    turns: Array.isArray(raw.turns) ? raw.turns : [],
+  };
+}
+
 async function readAll(dir: string): Promise<Annotation[]> {
   const file = annotationsFile(dir);
   let raw: string;
@@ -34,7 +56,22 @@ async function readAll(dir: string): Promise<Annotation[]> {
   }
   const parsed: unknown = JSON.parse(raw);
   if (!Array.isArray(parsed)) throw new Error(`annotations file is not an array: ${file}`);
-  return parsed as Annotation[];
+  return parsed.map(normalizeAnnotation);
+}
+
+async function updateAnnotation(
+  dir: string,
+  id: string,
+  change: (current: Annotation) => Annotation,
+): Promise<Annotation> {
+  const all = await readAll(dir);
+  const index = all.findIndex((item) => item.id === id);
+  const current = all[index];
+  if (!current) throw new Error(`annotation not found: ${id}`);
+  const updated = change(current);
+  all[index] = updated;
+  await writeAll(dir, all);
+  return updated;
 }
 
 async function writeAll(dir: string, annotations: Annotation[]): Promise<void> {
@@ -44,15 +81,28 @@ async function writeAll(dir: string, annotations: Annotation[]): Promise<void> {
 }
 
 function compactText(value: string): string {
-  return value.replace(/\s+/g, "");
+  return value.replace(/[\s\u00a0\u200b\u200c\u200d\ufeff\u00ad]+/g, "");
 }
 
-function assertQuoteOnPage(document: ReadingDocument, pageNumber: number, quote: string): void {
+function assertQuoteOnPage(
+  document: ReadingDocument,
+  pageNumber: number,
+  quote: string,
+  extraTexts?: readonly string[],
+): void {
   const page = document.pages.find((item) => item.page === pageNumber);
   const folded = compactText(quote);
-  if (!page || folded.length === 0 || !compactText(page.text).includes(folded)) {
+  if (!page || folded.length === 0) {
     throw new Error(`quote is not on page ${String(pageNumber)}`);
   }
+  if (compactText(page.text).includes(folded)) return;
+  if ("title" in page && typeof page.title === "string" && compactText(`${page.title}\n${page.text}`).includes(folded)) {
+    return;
+  }
+  if (extraTexts && extraTexts.some((candidate) => compactText(candidate).includes(folded))) {
+    return;
+  }
+  throw new Error(`quote is not on page ${String(pageNumber)}`);
 }
 
 export async function loadAnnotations(dir: string): Promise<Annotation[]> {
@@ -67,11 +117,12 @@ export async function addAnnotation(
     quote: string;
     note?: string;
     document?: ReadingDocument;
+    extraTexts?: readonly string[];
   },
 ): Promise<Annotation> {
   const quote = requireText(input.quote, "quote");
   requirePage(input.page);
-  if (input.document) assertQuoteOnPage(input.document, input.page, quote);
+  if (input.document) assertQuoteOnPage(input.document, input.page, quote, input.extraTexts);
 
   const annotation: Annotation = {
     id: `ann-${randomUUID()}`,
@@ -81,6 +132,8 @@ export async function addAnnotation(
     note: input.note?.trim() ?? "",
     createdAt: new Date().toISOString(),
     turns: [],
+    status: "thinking",
+    pinnedNote: "",
   };
   const all = await readAll(dir);
   all.push(annotation);
@@ -100,27 +153,48 @@ export async function getAnnotation(dir: string, id: string): Promise<Annotation
   return found;
 }
 
+export async function deleteAnnotation(dir: string, id: string): Promise<Annotation> {
+  const all = await readAll(dir);
+  const index = all.findIndex((item) => item.id === id);
+  const removed = all[index];
+  if (!removed) throw new Error(`annotation not found: ${id}`);
+  all.splice(index, 1);
+  await writeAll(dir, all);
+  return removed;
+}
+
+export async function setAnnotationStatus(
+  dir: string,
+  id: string,
+  status: AnnotationStatus,
+): Promise<Annotation> {
+  const next = requireStatus(status);
+  return updateAnnotation(dir, id, (current) => ({ ...current, status: next }));
+}
+
+export async function setPinnedNote(dir: string, id: string, pinnedNote: string): Promise<Annotation> {
+  const note = pinnedNote.trim();
+  return updateAnnotation(dir, id, (current) => ({ ...current, pinnedNote: note }));
+}
+
 export async function recordTurn(
   dir: string,
   annotationId: string,
   question: string,
   answer: string,
+  meta?: { botId?: string; botName?: string },
 ): Promise<Annotation> {
   const trimmedQuestion = requireText(question, "question");
   const trimmedAnswer = requireText(answer, "answer");
-  const all = await readAll(dir);
-  const index = all.findIndex((item) => item.id === annotationId);
-  const current = index < 0 ? undefined : all[index];
-  if (!current) throw new Error(`annotation not found: ${annotationId}`);
-
-  const turn: AnnotationTurn = {
-    id: `turn-${randomUUID()}`,
-    question: trimmedQuestion,
-    answer: trimmedAnswer,
-    createdAt: new Date().toISOString(),
-  };
-  const updated: Annotation = { ...current, turns: [...current.turns, turn] };
-  all[index] = updated;
-  await writeAll(dir, all);
-  return updated;
+  return updateAnnotation(dir, annotationId, (current) => {
+    const turn: AnnotationTurn = {
+      id: `turn-${randomUUID()}`,
+      question: trimmedQuestion,
+      answer: trimmedAnswer,
+      createdAt: new Date().toISOString(),
+      ...(meta?.botId ? { botId: meta.botId } : {}),
+      ...(meta?.botName ? { botName: meta.botName } : {}),
+    };
+    return { ...current, turns: [...current.turns, turn] };
+  });
 }

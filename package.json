@@ -5,11 +5,14 @@
   "version": "0.0.0",
   "description": "Learning agent: measure, plan, teach one step, practice, keep a local proposition graph.",
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "start": "node --experimental-strip-types src/cli/main.ts learn",
+    "typecheck": "tsc --noEmit --allowImportingTsExtensions",
     "test": "node --experimental-strip-types src/cli/check.ts"
   },
   "dependencies": {
     "@ppeng/agent-loop": "file:../ppeng-agent-core/packages/agent-loop",
+    "ipaddr.js": "2.2.0",
+    "parse5": "7.3.0",
     "pdfjs-dist": "^4.10.38"
   },
   "devDependencies": {

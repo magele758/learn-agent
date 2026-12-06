@@ -1,9 +1,10 @@
+import { chapterContext } from "./chapter-context.ts";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ReadingDocument, ReadingPage } from "./types.ts";
+import type { PdfReadingDocument, ReadingDocument, ReadingPage } from "./types.ts";
 
 const require = createRequire(import.meta.url);
 const DOCUMENTS_DIR = path.join("data", "reading", "documents");
@@ -27,14 +28,14 @@ export function documentPath(dir: string, id: string): string {
   return path.join(dir, DOCUMENTS_DIR, `${id}.json`);
 }
 
-export async function importPdf(dir: string, pdfPath: string): Promise<ReadingDocument> {
+export async function importPdf(dir: string, pdfPath: string): Promise<PdfReadingDocument> {
   const sourcePath = path.resolve(pdfPath);
   const bytes = await readPdfBytes(sourcePath);
   // pdfjs detaches this buffer while opening the file. Hash first.
   const id = documentId(bytes);
   const pdf = await openPdf(bytes);
   try {
-    const document: ReadingDocument = {
+    const document: PdfReadingDocument = {
       id,
       title: titleFromPath(sourcePath),
       sourcePath,
@@ -58,9 +59,22 @@ export async function loadDocument(dir: string, id: string): Promise<ReadingDocu
   }
 }
 
+interface DocumentListing {
+  id: string;
+  title: string;
+  sourcePath?: string;
+  sourceUrl?: string;
+  sourceName?: string;
+  headingCount?: number;
+  kind?: "web" | "markdown";
+  importedAt: string;
+  pageCount: number;
+  chapters?: ReturnType<typeof chapterContext>[];
+}
+
 export async function listDocuments(
-  dir: string,
-): Promise<Array<{ id: string; title: string; sourcePath: string; importedAt: string; pageCount: number }>> {
+  dir: string, includeChapters = false,
+): Promise<DocumentListing[]> {
   const folder = path.join(dir, DOCUMENTS_DIR);
   let names: string[];
   try {
@@ -77,9 +91,14 @@ export async function listDocuments(
     listed.push({
       id: document.id,
       title: document.title,
-      sourcePath: document.sourcePath,
+      ...(document.kind === "web"
+        ? { kind: "web" as const, sourceUrl: document.sourceUrl }
+        : document.kind === "markdown"
+          ? { kind: "markdown" as const, sourceName: document.sourceName, headingCount: document.headings.length }
+          : { sourcePath: document.sourcePath }),
       importedAt: document.importedAt,
       pageCount: document.pages.length,
+      ...(includeChapters && document.kind === "web" ? { chapters: document.pages.map(chapterContext) } : {}),
     });
   }
   return listed;
@@ -192,14 +211,20 @@ function parseDocument(raw: string, file: string): ReadingDocument {
 }
 
 function isReadingDocument(value: unknown): value is ReadingDocument {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.id === "string" &&
-    typeof value.title === "string" &&
-    typeof value.sourcePath === "string" &&
-    typeof value.importedAt === "string" &&
-    Array.isArray(value.pages) &&
-    value.pages.every(isReadingPage)
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.title !== "string" ||
+      typeof value.importedAt !== "string" || !Array.isArray(value.pages) || !value.pages.every(isReadingPage)) return false;
+  if (value.kind === "markdown") {
+    return typeof value.sourceName === "string" && typeof value.markdown === "string" &&
+      value.pages.length > 0 && Array.isArray(value.headings) && value.headings.every((heading: unknown) =>
+        isRecord(heading) && typeof heading.level === "number" && typeof heading.text === "string" && typeof heading.id === "string"
+      );
+  }
+  if (value.kind !== "web") return (value.kind === undefined || value.kind === "pdf") && typeof value.sourcePath === "string";
+  return typeof value.sourceUrl === "string" && value.pages.length > 0 && value.pages.every((page: unknown) =>
+    isRecord(page) && typeof page.title === "string" && typeof page.url === "string" &&
+    Number.isInteger(page.order) && Array.isArray(page.path) && page.path.every((part) => typeof part === "string") &&
+    Array.isArray(page.blocks) && page.blocks.every((block: unknown) => isRecord(block) &&
+      ["heading", "paragraph", "code", "list-item", "quote", "table"].includes(String(block.kind)) && typeof block.text === "string")
   );
 }
 

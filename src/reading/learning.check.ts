@@ -1,0 +1,264 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { addAnnotation } from "./annotations.ts";
+import { importPdf, loadDocument } from "./import-pdf.ts";
+import { promoteAnnotation } from "./promote.ts";
+import { startReader, type ReaderServer } from "./server.ts";
+
+const QUOTE_A = "alpha source sentence";
+const QUOTE_B = "beta source sentence";
+const QUOTE_C = "gamma source sentence";
+const SOLUTION = "fixed solution sentence";
+const secrets = [QUOTE_A, QUOTE_B, QUOTE_C, SOLUTION];
+const reasons: string[] = [];
+
+function check(ok: boolean, reason: string): void {
+  if (!ok) reasons.push(reason);
+}
+
+function buildPdf(text: string): Buffer {
+  const content = `BT\n/F1 12 Tf\n72 720 Td\n(${text}) Tj\nET\n`;
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+    `4 0 obj\n<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream\nendobj\n`,
+    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+  ];
+  const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n")];
+  const offsets = [0];
+  let cursor = chunks[0].length;
+  for (const object of objects) {
+    offsets.push(cursor);
+    const chunk = Buffer.from(object);
+    chunks.push(chunk);
+    cursor += chunk.length;
+  }
+  let xref = "xref\n0 6\n0000000000 65535 f \n";
+  for (let index = 1; index <= 5; index += 1) {
+    xref += `${String(offsets[index]).padStart(10, "0")} 00000 n \n`;
+  }
+  xref += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${cursor}\n%%EOF\n`;
+  chunks.push(Buffer.from(xref));
+  return Buffer.concat(chunks);
+}
+
+async function complete(prompt: string): Promise<string> {
+  const line = prompt.split("\n", 1)[0] ?? "";
+  const task = line.replace(/^TASK /, "");
+  const payload = JSON.parse(prompt.slice(line.length + 1)) as Record<string, unknown>;
+  if (task === "probe-question") return JSON.stringify({ prompt: "测量：靠泊先看什么？" });
+  if (task === "judge-probe") return JSON.stringify({ verdict: "gap", reason: "还没说到顺序" });
+  if (task === "make-plan") {
+    return JSON.stringify({
+      changeReason: "先分开前置和目标",
+      goalNodeId: "draft-goal-port",
+      nodes: [
+        { id: "draft-prereq-port", label: "靠泊顺序", prerequisiteIds: [] },
+        { id: "draft-goal-port", label: "港口调度", prerequisiteIds: ["draft-prereq-port"] },
+      ],
+    });
+  }
+  if (task === "revise-plan") {
+    return JSON.stringify({
+      changeReason: "目标改成主题标签",
+      goalNodeId: "draft-goal-port",
+      nodes: [
+        { id: "draft-prereq-port", label: "靠泊顺序", prerequisiteIds: [] },
+        { id: "draft-goal-port", label: "调度主题", prerequisiteIds: ["draft-prereq-port"] },
+      ],
+    });
+  }
+  if (task === "predict-question") return JSON.stringify({ prompt: "两艘船同时到，你先让哪艘靠？" });
+  if (task === "explain-check") {
+    return JSON.stringify({ explanation: "先看解释：吃水更深的先靠。", checkPrompt: "8 米和 3 米的两艘，先靠哪艘？" });
+  }
+  if (task === "grade-check") {
+    return JSON.stringify({ passed: false, reason: "前置不稳", missingPrerequisiteId: "draft-prereq-port" });
+  }
+  if (task === "repair-question") return JSON.stringify({ prompt: "先比较什么，才能决定靠泊？" });
+  if (task === "practice-problem") {
+    return JSON.stringify({
+      propositionId: payload.propositionId,
+      prompt: "两艘船同时到港，先安排哪艘？",
+      solution: SOLUTION,
+      rubric: "提到约定的安排",
+      hint: "看看船身下面",
+    });
+  }
+  if (task === "grade-practice") {
+    return JSON.stringify({ passed: true, feedback: "这就是约定的安排。", reason: "matched the fixed solution" });
+  }
+  throw new Error(`unexpected task ${task}`);
+}
+
+async function main(): Promise<void> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "learn-http-"));
+  const firstPdf = path.join(dir, "alpha.pdf");
+  const secondPdf = path.join(dir, "gamma.pdf");
+  await writeFile(firstPdf, buildPdf(`${QUOTE_A} ${QUOTE_B}`));
+  await writeFile(secondPdf, buildPdf(QUOTE_C));
+  const first = await importPdf(dir, firstPdf);
+  const second = await importPdf(dir, secondPdf);
+  const alpha = await addAnnotation(dir, { documentId: first.id, page: 1, quote: QUOTE_A, document: first });
+  const beta = await addAnnotation(dir, { documentId: first.id, page: 1, quote: QUOTE_B, document: first });
+  const gamma = await addAnnotation(dir, { documentId: second.id, page: 1, quote: QUOTE_C, document: second });
+  const proposition = await promoteAnnotation(dir, alpha.id);
+  await promoteAnnotation(dir, beta.id, { propositionId: proposition.id });
+  const merged = await promoteAnnotation(dir, gamma.id, { propositionId: proposition.id });
+  check(merged.sources?.length === 3, `sources=${String(merged.sources?.length ?? 0)}`);
+
+  let reader: ReaderServer | undefined;
+  try {
+    reader = await startReader({ port: 0, dir, documentId: first.id, complete });
+    await checkLibrary(reader.url, dir, first.id, firstPdf);
+    const page = await fetch(reader.url);
+    const html = await page.text();
+    check(html.includes('id="zoom-in"') && html.includes('id="tab-rail"'), "reader lost zoom or notes");
+    check(html.includes("收成命题") && html.includes("保存并提问"), "reader lost notes");
+    check(!html.includes('id="open-study"') && !html.includes('id="study"'), "old study sidebar is still there");
+    check(html.includes("学习工作台"), "learn link is missing");
+
+    const learnPage = await fetch(`${reader.url}learn`);
+    const learnHtml = await learnPage.text();
+    check(learnPage.status === 200, `learn status=${String(learnPage.status)}`);
+    check(learnHtml.includes('id="desk"') && learnHtml.includes('aria-label="学习导航"'), "learn desk is missing");
+    check(!learnHtml.includes('id="study"') && !learnHtml.includes('id="open-study"'), "learn page has the old sidebar");
+
+    let view = await postJson(reader.url, "api/learn/sessions", { mode: "lesson", goal: "空图开课" });
+    check(view.status === 201 && view.payload.kind === "probe", `measure status=${String(view.status)} kind=${String(view.payload.kind)}`);
+    view = await act(reader.url, view.payload, { type: "answer", promptId: view.payload.promptId, answer: "要看船的深浅" });
+    check(view.payload.kind === "plan", `plan kind=${String(view.payload.kind)}`);
+    view = await act(reader.url, view.payload, { type: "revise", text: "把标签改成调度主题" });
+    view = await act(reader.url, view.payload, { type: "revise", text: "已会 draft-prereq-port" });
+    view = await act(reader.url, view.payload, { type: "continue" });
+    check(view.payload.kind === "predict", `predict kind=${String(view.payload.kind)}`);
+    view = await act(reader.url, view.payload, { type: "answer", promptId: view.payload.promptId, answer: "我猜错了" });
+    check(view.payload.kind === "check", `check kind=${String(view.payload.kind)}`);
+    view = await act(reader.url, view.payload, { type: "answer", promptId: view.payload.promptId, answer: "还是不会" });
+    check(view.payload.kind === "repair", `repair kind=${String(view.payload.kind)}`);
+
+    const practice = await postJson(reader.url, "api/learn/sessions", {
+      mode: "practice",
+      propositionIds: [proposition.id],
+    });
+    check(practice.status === 201 && practice.payload.kind === "problem", `practice kind=${String(practice.payload.kind)}`);
+    const practiceUrl = `${reader.url}learn?session=${encodeURIComponent(String(practice.payload.id))}`;
+    const practiceHtml = await (await fetch(practiceUrl)).text();
+    const practiceGet = await (await fetch(`${reader.url}api/learn/sessions/${encodeURIComponent(String(practice.payload.id))}`)).text();
+    const hint = await act(reader.url, practice.payload, { type: "hint", promptId: practice.payload.promptId });
+    const hidden = [practiceHtml, practiceGet, JSON.stringify(hint.payload)];
+    for (const secret of secrets) {
+      check(hidden.every((body) => !body.includes(secret)), `practice leaked ${secret}`);
+    }
+    const locked = await fetch(
+      `${reader.url}learn/source?session=${encodeURIComponent(String(practice.payload.id))}&problem=${encodeURIComponent(String(practice.payload.promptId))}&annotation=${encodeURIComponent(alpha.id)}`,
+      { redirect: "manual" },
+    );
+    check(locked.status === 409, `unsettled source status=${String(locked.status)}`);
+
+    const settled = await act(reader.url, hint.payload, {
+      type: "answer",
+      promptId: hint.payload.promptId,
+      answer: SOLUTION,
+    });
+    check(settled.payload.kind === "practice-result" && settled.payload.solution === SOLUTION, "settled solution changed");
+    const resultSources = Array.isArray(settled.payload.sources) ? settled.payload.sources : [];
+    check(resultSources.length === 3, `result sources=${String(resultSources.length)}`);
+    await followSource(reader.url, String(practice.payload.id), String(settled.payload.promptId), alpha.id, first.id);
+    await followSource(reader.url, String(practice.payload.id), String(settled.payload.promptId), gamma.id, second.id);
+  } finally {
+    if (reader) await reader.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+  if (reasons.length > 0) {
+    for (const reason of reasons) console.log(reason);
+    process.exitCode = 1;
+    return;
+  }
+  console.log("ok");
+}
+
+async function checkLibrary(base: string, dir: string, defaultId: string, originalPath: string): Promise<void> {
+  function upload(name: string, bytes: Buffer, contentType = "application/pdf") {
+    return fetch(base + "api/learn/library?name=" + encodeURIComponent(name), {
+      method: "POST", headers: { "content-type": contentType }, body: new Uint8Array(bytes),
+    });
+  }
+  const duplicate = await upload("renamed.pdf", await readFile(originalPath));
+  const known = await duplicate.json();
+  check(duplicate.status === 200 && known.alreadyImported && known.document.title === "alpha", "duplicate replaced a CLI import");
+  check((await loadDocument(dir, defaultId)).sourcePath === originalPath, "duplicate changed the original source path");
+  const bytes = buildPdf("from uploaded document");
+  const uploads = await Promise.all([upload("课堂笔记.pdf", bytes), upload("课堂笔记.pdf", bytes)]);
+  check(uploads.map((res) => res.status).sort().join(",") === "200,201", "duplicate uploads were not idempotent");
+  const [{ document }, other] = await Promise.all(uploads.map((res) => res.json()));
+  check(document.id === other.document.id && document.title === "课堂笔记" && document.pageCount === 1, "uploaded summary lost title or page count");
+  const served = await fetch(base + "document.pdf?doc=" + document.id);
+  check(served.ok && bytes.equals(Buffer.from(await served.arrayBuffer())), "uploaded PDF cannot be reopened");
+  const annotation = await postJson(base, "api/highlights?doc=" + document.id, { page: 1, quote: "from uploaded document" });
+  check(annotation.status === 200, "could not highlight uploaded document");
+  const listing = await (await fetch(base + "api/learn/library")).json();
+  const expectedKeys = "annotationCount,id,importedAt,pageCount,title";
+  check(listing.documents.length === 3 && listing.documents[0].id === document.id, "library chronology or duplicate count wrong");
+  check(Object.keys(listing.documents[0]).sort().join(",") === expectedKeys, "library exposed document internals");
+  check(listing.documents[0].annotationCount === 1 && listing.documents.find((item: { id: string }) => item.id === defaultId)?.annotationCount === 2, "highlight recorded on wrong book");
+  check((await upload("../escape.pdf", bytes)).status === 400, "accepted path as filename");
+  check((await upload("fake.pdf", Buffer.from("fake"))).status === 400, "accepted fake PDF");
+  check((await upload("wrong-type.pdf", bytes, "text/plain")).status === 415, "accepted wrong upload type");
+  const exceedsLimit = await new Promise<number | undefined>((resolve, reject) => {
+    const req = request(base + "api/learn/library?name=large.pdf", {
+      method: "POST", headers: { "content-type": "application/pdf", "content-length": 32 * 1024 * 1024 + 1, connection: "close" },
+    }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on("error", reject);
+    req.end();
+  });
+  check(exceedsLimit === 413, "upload size limit unenforced");
+  const folders = await readdir(path.join(dir, "data", "reading", "uploads"));
+  check(folders.length === 1, "rejected or duplicate upload left a PDF on disk");
+}
+
+async function followSource(base: string, sessionId: string, problemId: string, annotationId: string, documentId: string): Promise<void> {
+  const response = await fetch(
+    `${base}learn/source?session=${encodeURIComponent(sessionId)}&problem=${encodeURIComponent(problemId)}&annotation=${encodeURIComponent(annotationId)}`,
+    { redirect: "manual" },
+  );
+  const location = response.headers.get("location") ?? "";
+  check(response.status === 303, `source status=${String(response.status)}`);
+  const target = new URL(location, base);
+  check(target.searchParams.get("doc") === documentId, `source doc=${target.searchParams.get("doc") ?? ""}`);
+  check(target.searchParams.get("page") === "1", `source page=${target.searchParams.get("page") ?? ""}`);
+  check(target.searchParams.get("at") === annotationId, `source at=${target.searchParams.get("at") ?? ""}`);
+  check(target.searchParams.get("session") === sessionId, "source return session is missing");
+  const readerPage = await (await fetch(target)).text();
+  check(readerPage.includes("回到会话"), "reader is missing the return link");
+  check(readerPage.includes(`session=${sessionId}`) || readerPage.includes(`session=${encodeURIComponent(sessionId)}`), "return link dropped the session");
+  const pdf = await fetch(`${base}document.pdf?doc=${encodeURIComponent(documentId)}`);
+  const bytes = Buffer.from(await pdf.arrayBuffer());
+  check(pdf.status === 200 && bytes.subarray(0, 5).toString() === "%PDF-", `pdf status=${String(pdf.status)}`);
+}
+
+async function postJson(base: string, pathname: string, body: unknown): Promise<{ status: number; payload: Record<string, unknown> }> {
+  const response = await fetch(`${base}${pathname}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, payload: (await response.json()) as Record<string, unknown> };
+}
+
+async function act(
+  base: string,
+  view: Record<string, unknown>,
+  action: Record<string, unknown>,
+): Promise<{ status: number; payload: Record<string, unknown> }> {
+  return postJson(base, `api/learn/sessions/${encodeURIComponent(String(view.id))}/actions`, {
+    requestId: `req-${Math.random().toString(16).slice(2)}`,
+    revision: view.revision,
+    ...action,
+  });
+}
+
+await main();

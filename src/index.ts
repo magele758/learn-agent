@@ -5,5 +5,8 @@ export { measure, plan, teach, practice } from "./session/runner.ts";
 export { runDemo } from "./cli/run.ts";
 export { executeReadingCommand, parseReadingCommand, runReadingCli } from "./cli/reading.ts";
 export type { ReadingCommand } from "./cli/reading.ts";
+export { completeWithLearnLoop } from "./agent/learn-loop.ts";
+export { runStudyTurn } from "./agent/study.ts";
+export { markSideStatus, runSideSkill } from "./reading/sidechat.ts";
 export { startReader } from "./reading/server.ts";
 export type { ReaderServer, StartReaderOptions } from "./reading/server.ts";

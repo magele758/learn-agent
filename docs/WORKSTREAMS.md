@@ -8,4 +8,4 @@
 | learn-session | `src/session/` | F5 F6 F7 F8 F9 F10 |
 | learn-cli | `src/cli/` | F11，只调用 session 和 graph 已导出的函数 |
 
-图谱文件路径固定为 `data/graph.json`，由 graph 模块创建。会话模块不要另写一份存储。
+个人图谱由 graph 模块写入 `data/knowledge/graph.json`，首次读取兼容旧版 `data/graph.json`。会话模块不要另写一份存储。

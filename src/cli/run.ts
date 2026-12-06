@@ -1,11 +1,14 @@
 import path from "node:path";
 import { loadGraph, saveGraph } from "../graph/store.ts";
+import { DEMO_PROPOSITIONS } from "../graph/types.ts";
 import { ensureProposition, measure, plan, practice, teach } from "../session/runner.ts";
 
 export async function runDemo(dir: string): Promise<string> {
   const graph = await loadGraph(dir, "local-demo");
-  ensureProposition(graph, "prior", "A definition used by the next claim");
-  ensureProposition(graph, "claim", "The claim that depends on the definition");
+  const existing = new Set(graph.propositions.map((item) => item.id));
+  for (const seed of DEMO_PROPOSITIONS) {
+    if (!existing.has(seed.id)) ensureProposition(graph, seed.id, seed.text).isExample = true;
+  }
   if (!graph.dependencies.some((edge) => edge.targetId === "claim")) {
     graph.dependencies.push({ id: "dep-1", prerequisiteId: "prior", targetId: "claim" });
   }

@@ -1,0 +1,154 @@
+/* Reading lists and dated study entries share the same ruled page. */
+.catalog-title {
+  margin: 0;
+  font: 600 clamp(27px, 3vw, 40px)/1.25 var(--serif);
+  letter-spacing: -.045em;
+  color: var(--ink);
+}
+.catalog-head, .catalog-controls, .catalog-imports, .catalog-tabs {
+  display: flex;
+  align-items: center;
+}
+.catalog-head, .catalog-controls { justify-content: space-between; gap: 20px; }
+.catalog-imports { gap: 8px; flex-wrap: wrap; }
+.catalog-imports button { min-height: 34px; padding: 5px 12px; border-radius: 3px; font-size: 13px; }
+.catalog-imports .icon { display: none; }
+.catalog-controls { margin: 28px 0 0; border-bottom: 1px solid var(--ink); }
+.catalog-tabs, .catalog-controls .filter-strip { gap: 24px; }
+.catalog-tabs a, .catalog-controls .filter-strip button.quiet {
+  border: 0;
+  padding: 9px 1px;
+  color: var(--muted);
+  background: transparent;
+  border-radius: 0;
+  font-size: 14px;
+  font-weight: 500;
+  min-height: 40px;
+}
+.catalog-tabs a[aria-current], .catalog-controls .filter-strip button[aria-pressed="true"] {
+  color: var(--ink);
+  box-shadow: inset 0 -2px var(--green);
+  font-weight: 650;
+}
+.catalog-tabs a:hover, .catalog-controls .filter-strip button:hover { color: var(--green); }
+.catalog-count { margin-left: .5em; font: 12px/1.4 ui-monospace, monospace; color: var(--muted); }
+.catalog-controls .search-field {
+  border: 0;
+  padding: 0 0 0 6px;
+  background: transparent;
+  border-radius: 0;
+}
+.catalog-controls .search-field .icon { width: 15px; height: 15px; color: var(--muted); }
+.catalog-controls .search-field input { width: 10em; min-width: 0; font-size: 13px; background: transparent; }
+.catalog-list { display: flow-root; margin: 0; }
+.catalog-entry, .catalog-columns {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(48px, .12fr) minmax(66px, .12fr);
+  align-items: baseline;
+  column-gap: 24px;
+}
+.catalog-columns {
+  padding: 11px 0;
+  color: var(--muted);
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.catalog-entry, .clip-catalog-entry {
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+}
+.catalog-entry { padding: 17px 0; }
+.catalog-entry:hover strong, .clip-catalog-entry:hover strong, .journal-entry:hover strong {
+  color: var(--green);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .18em;
+}
+.catalog-book strong, .clip-catalog-entry strong, .journal-entry strong {
+  display: block;
+  font: 600 clamp(17px, 1.65vw, 22px)/1.4 var(--serif);
+  overflow-wrap: anywhere;
+}
+.catalog-book small, .catalog-meta, .catalog-extent, .catalog-annotations, .journal-kind, .journal-clock {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.catalog-book small { display: block; margin-top: 4px; }
+.catalog-extent, .catalog-annotations { white-space: nowrap; }
+.catalog-list > .empty-state, .journal-list > .empty-state { padding: 28px 0; }
+.clip-catalog-entry { display: block; padding: 19px 0; }
+.clip-catalog-entry strong { margin: 3px 0; }
+.clip-catalog-entry p {
+  display: -webkit-box;
+  max-width: 82ch;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.catalog-list > button { margin-top: 16px; }
+#desk .library-feedback:empty { display: none; }
+.catalog-head ~ .web-import { margin-top: 20px; border-color: var(--line); border-radius: 3px; }
+.web-import .chapter-controls, .web-import .chapter-tree { border-color: var(--line); border-radius: 0; }
+.web-import .chapter-controls { background: var(--rail); }
+
+.journal-day { margin: 0; }
+.journal-day h2 {
+  padding: 20px 0 8px;
+  color: var(--muted);
+  font: 550 13px/1.5 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.journal-entry {
+  display: grid;
+  grid-template-columns: 3.4em minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 18px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+}
+.journal-entry strong { font-size: clamp(16px, 1.45vw, 19px); }
+.journal-clock { font-family: ui-monospace, monospace; }
+.journal-kind { white-space: nowrap; }
+body[data-tab="history"] .filter-strip, body[data-tab="practice"] .filter-strip {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+body[data-tab="practice"] :is(.claim-index, .practice-selection) {
+  border: 0;
+  border-top: 1px solid var(--ink);
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+}
+body[data-tab="practice"] .index-heading { padding: 12px 0; color: var(--muted); }
+body[data-tab="practice"] .practice-choice { padding: 14px 1px; border-color: var(--line); }
+body[data-tab="practice"] .practice-choice:has(input:checked) { background: color-mix(in srgb, var(--green) 6%, transparent); }
+body[data-tab="practice"] .practice-choice > span:not(.badge) { font-weight: 500; }
+body[data-tab="practice"] .practice-choice .badge {
+  padding: 0; border: 0; border-radius: 0; color: var(--muted); background: transparent; white-space: nowrap;
+}
+body[data-tab="practice"] .practice-selection h2 { margin: 12px 0 7px; font: 600 20px/1.4 var(--serif); }
+body[data-tab="practice"] .practice-selection .selection-count { color: var(--muted); font-size: 13px; }
+body[data-tab="practice"] .selected-list { border-color: var(--line); }
+@media (max-width: 680px) {
+  .catalog-head { align-items: flex-start; flex-direction: column; gap: 13px; }
+  .catalog-controls { margin-top: 22px; }
+  .catalog-controls .search-field input { width: 9em; }
+  .catalog-controls .filter-strip, .catalog-tabs { gap: 14px; }
+  body[data-tab="history"] .catalog-controls { flex-direction: row; align-items: center; }
+  .catalog-entry { padding: 14px 0; }
+  .catalog-entry, .catalog-columns { column-gap: 10px; grid-template-columns: minmax(0,1fr) 37px 56px; }
+  .journal-entry { grid-template-columns: 3.1em minmax(0,1fr); gap: 3px 12px; }
+  .journal-kind { grid-column: 2; }
+}
+@media (max-width: 400px) {
+  .catalog-controls { flex-wrap: wrap; gap: 4px 12px; }
+  .catalog-controls .search-field input { width: 8em; }
+}

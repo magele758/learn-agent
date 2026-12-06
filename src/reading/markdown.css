@@ -1,0 +1,345 @@
+/* Editorial warm-paper Markdown typography shared by clips, standalone Markdown reader, sidechat, and lessons. */
+.md-body {
+  color: var(--ink, #282723);
+  font: 15.5px/1.8 var(--sans, "DM Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.md-body > :first-child {
+  margin-top: 0;
+}
+.md-body > :last-child {
+  margin-bottom: 0;
+}
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  color: var(--ink, #282723);
+  font-family: var(--serif, "Baskervville", Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", serif);
+  font-weight: 650;
+  line-height: 1.3;
+  text-wrap: pretty;
+  scroll-margin-top: 1.5rem;
+}
+.md-body h1 {
+  font-size: clamp(1.6rem, 2.8vw, 2.25rem);
+  letter-spacing: -0.03em;
+  margin: 1.8rem 0 0.9rem;
+}
+.md-body h2 {
+  font-size: clamp(1.28rem, 2.1vw, 1.6rem);
+  letter-spacing: -0.02em;
+  margin: 1.9rem 0 0.7rem;
+  padding-bottom: 0.32rem;
+  border-bottom: 1px solid var(--line, #d9d6cd);
+}
+.md-body h3 {
+  font-size: 1.14rem;
+  margin: 1.45rem 0 0.5rem;
+}
+.md-body h4 {
+  font-size: 1.02rem;
+  margin: 1.2rem 0 0.42rem;
+  color: #3d3b34;
+}
+.md-body h5,
+.md-body h6 {
+  font-size: 0.94rem;
+  margin: 1rem 0 0.35rem;
+  color: var(--muted, #67655f);
+}
+.md-body p {
+  margin: 0.8rem 0;
+  white-space: normal;
+}
+.md-body strong {
+  font-weight: 650;
+  color: #1f1e1a;
+}
+.md-body em {
+  font-style: italic;
+}
+.md-body del {
+  color: var(--muted, #67655f);
+  text-decoration-color: #a6a196;
+}
+.md-body a {
+  color: var(--accent, var(--forest, #9b462e));
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 42%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+.md-body a:hover {
+  text-decoration-color: currentColor;
+}
+.md-body ul,
+.md-body ol {
+  margin: 0.75rem 0;
+  padding-left: 1.55rem;
+}
+.md-body ul ul,
+.md-body ul ol,
+.md-body ol ul,
+.md-body ol ol {
+  margin: 0.35rem 0 0.25rem;
+}
+.md-body li {
+  margin: 0.38rem 0;
+}
+.md-body li > p {
+  margin: 0.35rem 0;
+}
+.md-body li > p:first-child {
+  margin-top: 0;
+}
+.md-body li > p:last-child {
+  margin-bottom: 0;
+}
+.md-body ul.md-task-list,
+#chapter-copy.md-body ul.md-task-list {
+  list-style: none;
+  padding-left: 0.2rem;
+}
+.md-body li.md-task-item {
+  list-style: none;
+}
+.md-body .md-task-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  cursor: default;
+}
+.md-body .md-task-label input[type="checkbox"] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0.35rem 0 0;
+  accent-color: var(--accent, var(--forest, #9b462e));
+}
+.md-body .md-task-done > .md-task-label > span {
+  color: var(--muted, #67655f);
+  text-decoration: line-through;
+  text-decoration-color: #b4afa3;
+}
+.md-body blockquote {
+  margin: 1rem 0;
+  padding: 0.65rem 1rem;
+  border-left: 3px solid #ba7b62;
+  background: #f4efe6;
+  border-radius: 0 5px 5px 0;
+  color: #3f3c35;
+  white-space: normal;
+}
+.md-body blockquote > :first-child {
+  margin-top: 0;
+}
+.md-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+.md-body blockquote blockquote {
+  margin: 0.6rem 0;
+  background: #ece6da;
+}
+.md-body code {
+  padding: 0.12em 0.38em;
+  border-radius: 4px;
+  background: #f0ede4;
+  border: 1px solid #e3dfd4;
+  color: #6b2f1f;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86em;
+  word-break: break-word;
+}
+.md-body pre.md-code-block {
+  position: relative;
+  margin: 1rem 0;
+  padding: 0.95rem 1.1rem;
+  border: 1px solid var(--line, #d9d6cd);
+  border-radius: 7px;
+  background: #f4f2ed;
+  overflow-x: auto;
+  tab-size: 2;
+  white-space: pre;
+  line-height: 1.62;
+}
+.md-body pre.md-code-block[data-lang],
+#chapter-copy.md-body pre.md-code-block[data-lang] {
+  padding-top: 1.85rem;
+}
+.md-body pre.md-code-block[data-lang]::before {
+  content: attr(data-lang);
+  position: absolute;
+  top: 0.36rem;
+  right: 0.72rem;
+  color: var(--muted, #67655f);
+  font: 550 0.7rem/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: 0.04em;
+  text-transform: lowercase;
+  pointer-events: none;
+}
+.md-body pre.md-code-block code {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink, #282723);
+  font-size: 0.84rem;
+  word-break: normal;
+  white-space: pre;
+}
+.md-body .md-table-scroll {
+  margin: 1.05rem 0;
+  overflow-x: auto;
+  border: 1px solid var(--line, #d9d6cd);
+  border-radius: 7px;
+  background: var(--panel, #fffefa);
+}
+.md-body .md-table-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+.md-body .md-table-scroll th,
+.md-body .md-table-scroll td {
+  padding: 0.55rem 0.78rem;
+  border-bottom: 1px solid var(--line, #d9d6cd);
+  border-right: 1px solid #e7e4dc;
+  vertical-align: top;
+  text-align: left;
+}
+.md-body .md-table-scroll th:last-child,
+.md-body .md-table-scroll td:last-child {
+  border-right: 0;
+}
+.md-body .md-table-scroll tbody tr:last-child td {
+  border-bottom: 0;
+}
+.md-body .md-table-scroll thead th {
+  background: #f2efe7;
+  color: var(--ink, #282723);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.md-body .md-table-scroll tbody tr:nth-child(even) td {
+  background: #faf8f2;
+}
+.md-body hr {
+  border: 0;
+  border-top: 1px solid var(--line, #d9d6cd);
+  margin: 1.8rem 0;
+}
+.md-body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1rem 0;
+  border-radius: 6px;
+  border: 1px solid var(--line, #d9d6cd);
+}
+.md-body .md-file-ref {
+  display: inline-block;
+  padding: 0.06em 0.42em;
+  border-radius: 4px;
+  background: #f1ede4;
+  border: 1px solid #dcd7ca;
+  color: #4c4940;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 0.86em;
+}
+
+.md-frontmatter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.55rem;
+  margin: 0.65rem 0 1.25rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--line, #d9d6cd);
+  border-radius: 6px;
+  background: #f5f2ea;
+  font-size: 0.78rem;
+  color: var(--muted, #67655f);
+}
+.md-frontmatter-tag {
+  padding: 0.1rem 0.48rem;
+  border-radius: 999px;
+  background: #eae4d6;
+  color: #534c3f;
+  font-weight: 550;
+}
+.md-frontmatter-meta {
+  display: inline-flex;
+  gap: 0.3rem;
+}
+.md-frontmatter-meta strong {
+  color: var(--ink, #282723);
+  font-weight: 600;
+}
+
+/* Compact mode for sidechat answers, lesson explanations, discovery cards, and canvas drawers */
+.md-body.md-compact {
+  font-size: 0.93rem;
+  line-height: 1.68;
+}
+.md-body.md-compact h1,
+.md-body.md-compact h2,
+.md-body.md-compact h3,
+.md-body.md-compact h4 {
+  margin: 0.85rem 0 0.35rem;
+  padding-bottom: 0;
+  border-bottom: 0;
+  font-size: 1rem;
+}
+.md-body.md-compact p {
+  margin: 0.48rem 0;
+}
+.md-body.md-compact ul,
+.md-body.md-compact ol {
+  margin: 0.45rem 0;
+  padding-left: 1.3rem;
+}
+.md-body.md-compact li {
+  margin: 0.22rem 0;
+}
+.md-body.md-compact blockquote {
+  margin: 0.55rem 0;
+  padding: 0.42rem 0.75rem;
+}
+.md-body.md-compact pre.md-code-block {
+  margin: 0.6rem 0;
+  padding: 0.65rem 0.8rem;
+}
+.md-body.md-compact pre.md-code-block[data-lang] {
+  padding-top: 1.55rem;
+}
+.md-body.md-compact .md-table-scroll {
+  margin: 0.6rem 0;
+}
+.md-body.md-compact .md-table-scroll th,
+.md-body.md-compact .md-table-scroll td {
+  padding: 0.38rem 0.55rem;
+  font-size: 0.84rem;
+}
+.md-body.md-compact hr {
+  margin: 0.9rem 0;
+}
+
+@media (max-width: 680px) {
+  .md-body {
+    font-size: 15px;
+    line-height: 1.75;
+  }
+  .md-body pre.md-code-block {
+    padding: 0.8rem 0.85rem;
+  }
+  .md-body .md-table-scroll th,
+  .md-body .md-table-scroll td {
+    padding: 0.45rem 0.6rem;
+    font-size: 0.85rem;
+  }
+}

@@ -1,10 +1,30 @@
 export type PropositionStatus = "unknown" | "learning" | "stable";
 
+export interface PropositionSource {
+  chapterTitle?: string;
+  documentId: string;
+  page: number;
+  quote: string;
+  annotationId: string;
+}
+
 export interface Proposition {
   id: string;
   text: string;
   status: PropositionStatus;
   evidence: string[];
+  sources?: PropositionSource[];
+  isExample?: boolean;
+}
+
+export const DEMO_PROPOSITIONS = [
+  { id: "prior", text: "A definition used by the next claim" },
+  { id: "claim", text: "The claim that depends on the definition" },
+] as const;
+
+export function isExampleProposition(topic: string, item: Proposition): boolean {
+  if (item.isExample !== undefined) return item.isExample;
+  return topic === "local-demo" && DEMO_PROPOSITIONS.some((seed) => seed.id === item.id && seed.text === item.text);
 }
 
 export interface Dependency {
@@ -18,6 +38,8 @@ export interface ReasoningStep {
   propositionId: string;
   because: string;
   source: "teach" | "practice";
+  /** Canonical prerequisite ids. An empty array means the step stated none. */
+  prerequisiteIds?: string[];
 }
 
 export interface PracticeResult {
@@ -26,6 +48,15 @@ export interface PracticeResult {
   prompt: string;
   answer: string;
   passed: boolean;
+  assisted?: boolean;
+  reason?: string;
+  sessionId?: string;
+}
+
+/** Idempotency receipt for one commitStudyBatch id. */
+export interface StudyCommit {
+  fingerprint: string;
+  aliases: Record<string, string>;
 }
 
 export interface Graph {
@@ -34,6 +65,7 @@ export interface Graph {
   dependencies: Dependency[];
   reasoning: ReasoningStep[];
   practice: PracticeResult[];
+  studyCommits?: Record<string, StudyCommit>;
 }
 
 export function emptyGraph(topic: string): Graph {

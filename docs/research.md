@@ -24,7 +24,7 @@
 
 ## 本机 agent-loop
 
-- 路径：上一级目录的 `ppeng-agent-core/packages/agent-loop`（与 `package.json` 的 `file:` 依赖一致）。
+- 相对本仓库的路径为 `../ppeng-agent-core/packages/agent-loop`。
 - `package.json` 的包名是 `@ppeng/agent-loop`。README 标题写作 `@mage-ai-lab/agent-loop`。
 - README：可嵌入的 Agent 循环。`createAssembledLoop({ preset })` 组装循环，`createHandle(sessionId)` 只在 `full` 和 `max` 上提供，然后 `run()` 一轮、`fold()` 取折叠后的消息。
 - Bot 模式不在这个包里。本项目只用它做模型回合、工具执行和停止条件。学习阶段机是本目录自己的代码。
