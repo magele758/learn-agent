@@ -291,6 +291,20 @@ try {
   const cleared = await setPinnedNote(legacyDir, "ann-old", "   ");
   check(cleared.pinnedNote === "", `cleared pinnedNote=${JSON.stringify(cleared.pinnedNote)}`);
   check(cleared.status === "distilled", `cleared status=${cleared.status}`);
+
+  const raceDir = await mkdtemp(path.join(os.tmpdir(), "annotations-race-"));
+  const concurrent = await Promise.all(
+    Array.from({ length: 6 }, (_, index) =>
+      addAnnotation(raceDir, {
+        documentId: "doc-race",
+        page: 1,
+        quote: `concurrent quote ${String(index)}`,
+        note: `note ${String(index)}`,
+      }),
+    ),
+  );
+  const loadedRace = await loadAnnotations(raceDir);
+  check(loadedRace.length === concurrent.length, `concurrent race lost writes: ${String(loadedRace.length)}`);
 } catch (error) {
   reasons.push(error instanceof Error ? error.message : String(error));
 }

@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node --experimental-strip-types src/cli/main.ts learn",
     "typecheck": "tsc --noEmit --allowImportingTsExtensions",
-    "test": "node --experimental-strip-types src/cli/check.ts"
+    "test": "node --experimental-strip-types src/cli/check.ts",
+    "test:all": "node --experimental-strip-types scripts/run-all-checks.mjs"
   },
   "dependencies": {
     "@ppeng/agent-loop": "file:../ppeng-agent-core/packages/agent-loop",
@@ -16,6 +17,7 @@
     "pdfjs-dist": "^4.10.38"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
     "typescript": "^5.6.0"
   }
 }

@@ -176,7 +176,7 @@ function parsePort(raw: string): number {
 }
 
 function parseHost(raw: string): string {
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,252})$/.test(raw)) throw new Error("invalid --host");
+  if (!/^[A-Za-z0-9:](?:[A-Za-z0-9._:-]{0,252})$/.test(raw)) throw new Error("invalid --host");
   return raw;
 }
 

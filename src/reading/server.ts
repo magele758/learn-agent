@@ -133,7 +133,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: StartR
       return;
     }
     const clipWriter = pathname === "/api/learn/clips" && (req.method === "POST" || req.method === "OPTIONS");
-    if (!clipWriter && (pathname === "/" || pathname === "/document.pdf" || pathname.startsWith("/api/"))) {
+    if (
+      !clipWriter &&
+      (pathname === "/" ||
+        pathname === "/learn" ||
+        pathname === "/learn/source" ||
+        pathname === "/document.pdf" ||
+        pathname.startsWith("/api/"))
+    ) {
       await requirePairedWorkspacePeer(req, options.dir);
       await waitForObsidianScope(options.dir);
     }
@@ -731,7 +738,12 @@ async function postProposition(
     sendJson(res, 200, { proposition });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (message.startsWith("annotation not found:")) throw new HttpError(404, message);
+    if (message.startsWith("annotation not found:") || message.startsWith("proposition not found:")) {
+      throw new HttpError(404, message);
+    }
+    if (message.startsWith("annotation already belongs to ")) {
+      throw new HttpError(409, message);
+    }
     throw error;
   }
 }

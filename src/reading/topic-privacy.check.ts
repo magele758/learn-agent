@@ -42,7 +42,7 @@ try {
       403,
     );
   }
-  for (const pathname of ["", "document.pdf", "api/highlights"]) {
+  for (const pathname of ["", "learn", "learn/source", "document.pdf", "api/highlights"]) {
     assert.equal(
       (await fetch(new URL(pathname, app.url), { headers: { "sec-fetch-site": "cross-site" } })).status,
       403,

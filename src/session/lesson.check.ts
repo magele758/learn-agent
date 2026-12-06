@@ -28,6 +28,7 @@ async function main(): Promise<void> {
     await selectedTarget(dir);
     await lessonFlow(dir);
     await confirmHeld(dir);
+    await revisedGoalAndRecovery(dir);
     await practiceFlow(dir);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -68,6 +69,15 @@ async function complete(prompt: string): Promise<string> {
   }
   if (task === "revise-plan") {
     const text = typeof payload.text === "string" ? payload.text : "";
+    if (text.includes("换目标节点")) {
+      return JSON.stringify({
+        changeReason: "改用新目标节点",
+        goalNodeId: "draft-goal-renamed",
+        nodes: [
+          { id: "draft-goal-renamed", label: "新港口目标", text: "潮位和吃水共同决定靠泊窗口。", prerequisiteIds: [] },
+        ],
+      });
+    }
     if (text.includes("去掉已会")) {
       return JSON.stringify({
         changeReason: "先不改，等确认",
@@ -344,6 +354,45 @@ async function practiceFlow(dir: string): Promise<void> {
   check(recovered.kind === "practice-result" && recovered.solution === SOLUTION, "retry did not reveal the original solution");
   const broken = await loadGraph(dir);
   check(broken.practice.filter((item) => item.propositionId === "prop-break").length === 1, "retry wrote two practice rows");
+}
+
+async function revisedGoalAndRecovery(dir: string): Promise<void> {
+  await rejects(readStudy(dir, "../escape"), 400);
+
+  const started = await startStudy(dir, { mode: "lesson", goal: "改目标后收成不卡死" }, { complete });
+  const planned = await act(dir, started, { type: "answer", promptId: String(started.promptId), answer: "看水深" });
+  const revised = await act(dir, planned, { type: "revise", text: "换目标节点" });
+  const predicted = await act(dir, revised, { type: "continue" });
+  const checked = await act(dir, predicted, { type: "answer", promptId: String(predicted.promptId), answer: "大船先靠" });
+  const ended = await act(dir, checked, { type: "answer", promptId: String(checked.promptId), answer: "先靠 8 米" });
+  check(ended.kind === "lesson-end", `revised goal ended kind=${String(ended.kind)}`);
+  const saved = await act(dir, ended, { type: "save-claims" });
+  check(saved.claimsSaved === true, "revised goalNodeId failed save-claims");
+
+  // Simulate a permanent pending-batch error (missing proposition) and verify readStudy clears it instead of deadlocking.
+  const stored = await loadSession(dir, String(saved.id));
+  stored.pending = {
+    requestId: "req-poison",
+    fingerprint: "poison-fp",
+    batch: {
+      id: "batch-poison",
+      sessionId: stored.id,
+      operations: [
+        {
+          kind: "probe",
+          propositionId: "prop-does-not-exist",
+          question: "q",
+          answer: "a",
+          verdict: "gap",
+          reason: "r",
+        },
+      ],
+    },
+  };
+  await writeFile(sessionFile(dir, stored.id), `${JSON.stringify(stored)}\n`);
+  await rejects(readStudy(dir, stored.id), 404);
+  const recovered = await readStudy(dir, stored.id);
+  check(recovered.kind === "lesson-end" && recovered.claimsSaved === true, "session remained deadlocked after permanent pending error");
 }
 
 function nodeLabels(view: Record<string, unknown>): string[] {

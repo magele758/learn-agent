@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/p
 import path from "node:path";
 import { listSessions } from "../session/lesson-store.ts";
 import { listDocuments } from "./import-pdf.ts";
+import { withVaultLock } from "./obsidian-lock.ts";
 
 interface IndexNote {
   path: string;
@@ -282,28 +283,30 @@ export async function attachDocumentToLearningTopic(
   const cleanTopicId = topicId.trim();
   const cleanDocId = documentId.trim();
   if (!cleanTopicId || !/^[\w-]+$/.test(cleanTopicId) || !cleanDocId) return null;
-  const allDefs = await definitions(dir);
-  const existingDef = allDefs.find((d) => d.id === cleanTopicId);
-  if (existingDef) {
-    const nextIds = unique([...(existingDef.documentIds || []), cleanDocId]);
-    if (nextIds.length !== (existingDef.documentIds || []).length) {
-      await writeTopicDefinition(dir, { ...existingDef, documentIds: nextIds });
+  return withVaultLock(dir, async () => {
+    const allDefs = await definitions(dir);
+    const existingDef = allDefs.find((d) => d.id === cleanTopicId);
+    if (existingDef) {
+      const nextIds = unique([...(existingDef.documentIds || []), cleanDocId]);
+      if (nextIds.length !== (existingDef.documentIds || []).length) {
+        await writeTopicDefinition(dir, { ...existingDef, documentIds: nextIds });
+      }
+    } else {
+      const topics = await listLearningTopics(dir);
+      const derived = topics.find((t) => t.id === cleanTopicId);
+      if (!derived) return null;
+      await writeTopicDefinition(dir, {
+        id: derived.id,
+        title: derived.title,
+        goal: derived.goal,
+        ...(derived.sessionId ? { sessionId: derived.sessionId } : {}),
+        ...(derived.vault ? { vault: derived.vault } : {}),
+        ...(derived.hubPath ? { hubPath: derived.hubPath } : {}),
+        ...(!derived.hubPath && derived.terms.length ? { terms: derived.terms } : {}),
+        documentIds: unique([...derived.documentIds, cleanDocId]),
+      });
     }
-  } else {
-    const topics = await listLearningTopics(dir);
-    const derived = topics.find((t) => t.id === cleanTopicId);
-    if (!derived) return null;
-    await writeTopicDefinition(dir, {
-      id: derived.id,
-      title: derived.title,
-      goal: derived.goal,
-      ...(derived.sessionId ? { sessionId: derived.sessionId } : {}),
-      ...(derived.vault ? { vault: derived.vault } : {}),
-      ...(derived.hubPath ? { hubPath: derived.hubPath } : {}),
-      ...(derived.terms.length ? { terms: derived.terms } : {}),
-      documentIds: unique([...derived.documentIds, cleanDocId]),
-    });
-  }
-  const refreshed = await listLearningTopics(dir);
-  return refreshed.find((t) => t.id === cleanTopicId) ?? null;
+    const refreshed = await listLearningTopics(dir);
+    return refreshed.find((t) => t.id === cleanTopicId) ?? null;
+  });
 }

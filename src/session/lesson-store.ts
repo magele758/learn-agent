@@ -20,7 +20,10 @@ function enqueue<T>(dir: string, run: () => Promise<T>): Promise<T> {
   return result;
 }
 
+const SESSION_ID = /^[A-Za-z0-9_-]{1,120}$/;
+
 export function sessionFile(dir: string, id: string): string {
+  if (!SESSION_ID.test(id)) throw new StudyError(400, "无效的会话编号");
   return path.join(dir, "data", "study-sessions", `${id}.json`);
 }
 

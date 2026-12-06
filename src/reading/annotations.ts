@@ -1,7 +1,24 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Annotation, AnnotationStatus, AnnotationTurn, ReadingDocument } from "./types.ts";
+
+const tails = new Map<string, Promise<void>>();
+
+function enqueue<T>(dir: string, run: () => Promise<T>): Promise<T> {
+  const key = path.resolve(dir);
+  const previous = tails.get(key) ?? Promise.resolve();
+  const result = previous.then(run, run);
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  tails.set(key, tail);
+  void tail.then(() => {
+    if (tails.get(key) === tail) tails.delete(key);
+  });
+  return result;
+}
 
 export function annotationsFile(dir: string): string {
   return path.join(dir, "data", "reading", "annotations.json");
@@ -64,20 +81,32 @@ async function updateAnnotation(
   id: string,
   change: (current: Annotation) => Annotation,
 ): Promise<Annotation> {
-  const all = await readAll(dir);
-  const index = all.findIndex((item) => item.id === id);
-  const current = all[index];
-  if (!current) throw new Error(`annotation not found: ${id}`);
-  const updated = change(current);
-  all[index] = updated;
-  await writeAll(dir, all);
-  return updated;
+  return enqueue(dir, async () => {
+    const all = await readAll(dir);
+    const index = all.findIndex((item) => item.id === id);
+    const current = all[index];
+    if (!current) throw new Error(`annotation not found: ${id}`);
+    const updated = change(current);
+    all[index] = updated;
+    await writeAll(dir, all);
+    return updated;
+  });
 }
 
 async function writeAll(dir: string, annotations: Annotation[]): Promise<void> {
   const file = annotationsFile(dir);
   await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, `${JSON.stringify(annotations, null, 2)}\n`, "utf8");
+  const tmp = path.join(
+    path.dirname(file),
+    `.annotations-${process.pid}-${randomBytes(6).toString("hex")}.json.tmp`,
+  );
+  try {
+    await writeFile(tmp, `${JSON.stringify(annotations, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    await rename(tmp, file);
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
+  }
 }
 
 function compactText(value: string): string {
@@ -135,10 +164,12 @@ export async function addAnnotation(
     status: "thinking",
     pinnedNote: "",
   };
-  const all = await readAll(dir);
-  all.push(annotation);
-  await writeAll(dir, all);
-  return annotation;
+  return enqueue(dir, async () => {
+    const all = await readAll(dir);
+    all.push(annotation);
+    await writeAll(dir, all);
+    return annotation;
+  });
 }
 
 export async function listAnnotations(dir: string, documentId?: string): Promise<Annotation[]> {
@@ -154,13 +185,15 @@ export async function getAnnotation(dir: string, id: string): Promise<Annotation
 }
 
 export async function deleteAnnotation(dir: string, id: string): Promise<Annotation> {
-  const all = await readAll(dir);
-  const index = all.findIndex((item) => item.id === id);
-  const removed = all[index];
-  if (!removed) throw new Error(`annotation not found: ${id}`);
-  all.splice(index, 1);
-  await writeAll(dir, all);
-  return removed;
+  return enqueue(dir, async () => {
+    const all = await readAll(dir);
+    const index = all.findIndex((item) => item.id === id);
+    const removed = all[index];
+    if (!removed) throw new Error(`annotation not found: ${id}`);
+    all.splice(index, 1);
+    await writeAll(dir, all);
+    return removed;
+  });
 }
 
 export async function setAnnotationStatus(

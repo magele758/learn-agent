@@ -325,6 +325,8 @@ async function revisePlan(
   if (!text) throw new StudyError(400, "回答是空的");
   if (lesson.proposed) {
     if (text !== "确认") throw new StudyError(400, "先确认，或继续保持原来的计划");
+    const graph = await loadGraph(dir);
+    remapUnwrittenProbeRecords(lesson, lesson.proposed.nodes, lesson.proposed.goalNodeId, graph.propositions);
     lesson.nodes = lesson.proposed.nodes;
     lesson.goalNodeId = lesson.proposed.goalNodeId;
     lesson.changeReason = lesson.proposed.changeReason;
@@ -370,6 +372,7 @@ async function revisePlan(
     await saveSession(dir, session);
     return;
   }
+  remapUnwrittenProbeRecords(lesson, draft.nodes, draft.goalNodeId, graph.propositions);
   lesson.nodes = draft.nodes;
   lesson.goalNodeId = draft.goalNodeId;
   lesson.changeReason = draft.changeReason;
@@ -518,7 +521,10 @@ async function saveClaims(dir: string, session: StudySession, action: StudyActio
   }
   for (const record of lesson.records) {
     if (record.written) continue;
-    const propositionId = idMap.get(record.propositionId) ?? record.propositionId;
+    const fallbackGoalId = idMap.get(lesson.goalNodeId) ?? lesson.goalNodeId;
+    const propositionId =
+      idMap.get(record.propositionId) ??
+      (graphHas(graph.propositions, record.propositionId) ? record.propositionId : fallbackGoalId);
     if (record.kind === "probe") {
       operations.push({
         kind: "probe",
@@ -725,10 +731,27 @@ async function flushPending(dir: string, session: StudySession): Promise<void> {
   } catch (error) {
     if (error instanceof StudyError) throw error;
     const message = error instanceof Error ? error.message : "图没有写上";
+    const clearPending = async (): Promise<void> => {
+      session.pending = null;
+      await saveSession(dir, session);
+    };
     if (message.includes("missing proposition") || message.startsWith("annotation not found")) {
+      await clearPending();
       throw new StudyError(404, "没有这条命题");
     }
-    if (message.includes("conflict")) throw new StudyError(409, message);
+    if (message.includes("conflict") || message.includes("dependency cycle")) {
+      await clearPending();
+      throw new StudyError(409, message);
+    }
+    if (
+      message.includes("unexpected ") ||
+      message.includes("is empty") ||
+      message.includes("is invalid") ||
+      message.includes("must be a boolean")
+    ) {
+      await clearPending();
+      throw new StudyError(400, message);
+    }
     throw new StudyError(503, message);
   }
   if (pending.practiceResult) {
@@ -1099,6 +1122,21 @@ function topo(nodes: DraftNode[]): DraftNode[] {
 
 function addHeld(lesson: LessonState, id: string): void {
   if (!lesson.heldIds.includes(id)) lesson.heldIds.push(id);
+}
+
+function remapUnwrittenProbeRecords(
+  lesson: LessonState,
+  nextNodes: readonly DraftNode[],
+  nextGoalNodeId: string,
+  propositions: readonly Proposition[],
+): void {
+  const nextIds = new Set(nextNodes.map((node) => node.id));
+  for (const record of lesson.records) {
+    if (record.kind !== "probe" || record.written) continue;
+    if (!nextIds.has(record.propositionId) && !propositions.some((item) => item.id === record.propositionId)) {
+      record.propositionId = nextGoalNodeId;
+    }
+  }
 }
 
 function nodeById(lesson: LessonState, id: string): DraftNode {
