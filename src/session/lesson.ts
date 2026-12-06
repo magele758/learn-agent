@@ -748,7 +748,8 @@ async function adaptPracticeHint(
   const propositionText = graph.propositions.find((item) => item.id === problem.propositionId)?.text ?? "";
   const secrets = practiceSecrets(propositionText, problem.solution, session.goal, problem.sources);
   const rawBase = problem.baseHint ?? problem.hint;
-  const safeBase = rawBase && !containsSecret(rawBase, secrets) ? rawBase : SAFE_HINT_FALLBACK;
+  const fallback = safeHintFallback(secrets);
+  const safeBase = rawBase && !containsSecret(rawBase, secrets) ? rawBase : fallback;
   problem.baseHint = safeBase;
   if (!answer && !thinking) {
     problem.hint = safeBase;
@@ -1014,7 +1015,8 @@ function projectPractice(
     };
     if (problem.hintShown && problem.hint) {
       const secrets = practiceSecrets(propositionText, problem.solution, goal, problem.sources);
-      view.hint = containsSecret(problem.hint, secrets) ? SAFE_HINT_FALLBACK : problem.hint;
+      const displayed = containsSecret(problem.hint, secrets) ? safeHintFallback(secrets) : problem.hint;
+      if (displayed) view.hint = displayed;
     }
     return view;
   }
@@ -1464,6 +1466,10 @@ function readConfidence(value: StudyAction["confidence"]): Confidence | undefine
 function readVerdict(value: unknown): Verdict {
   if (value === "held" || value === "gap" || value === "unclear") return value;
   throw new StudyError(503, "模型没有给出有效判定");
+}
+
+function safeHintFallback(secrets: string[]): string {
+  return containsSecret(SAFE_HINT_FALLBACK, secrets) ? "" : SAFE_HINT_FALLBACK;
 }
 
 function practiceSecrets(
