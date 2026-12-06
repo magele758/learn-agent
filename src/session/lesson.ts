@@ -1,5 +1,6 @@
 import { clipPlainText, loadClip } from "../reading/clips.ts";
 import { loadDocument } from "../reading/import-pdf.ts";
+import { renderMarkdownHtml } from "../reading/markdown-api.ts";
 import { randomUUID } from "node:crypto";
 import { classifyCalibration, retrievePriorContext } from "../graph/prior-context.ts";
 import { commitStudyBatch, type StudyBatch, type StudyOperation } from "../graph/study-write.ts";
@@ -26,6 +27,7 @@ import {
 } from "./lesson-types.ts";
 
 const CONFIDENCE: readonly Confidence[] = ["low", "medium", "high"];
+const SAFE_HINT_FALLBACK = "先从题目里的关键条件出发，想一想背后的原因。";
 
 export async function startStudy(dir: string, request: StudyRequest, options?: StudyOptions): Promise<View> {
   return withSessions(dir, async () => {
@@ -451,6 +453,7 @@ function readSplit(record: Record<string, unknown>, lesson: LessonState, current
     if (!Array.isArray(record.subNodes) || record.subNodes.length < 1 || record.subNodes.length > 2) {
       throw new StudyError(503, "计划不成立");
     }
+    const currentPrereqs = [...new Set(current.prerequisiteIds)];
     const existingIds = new Set(lesson.nodes.map((node) => node.id));
     const usedIds = new Set([...existingIds, ...graphIds]);
     const subNodes: DraftNode[] = [];
@@ -461,7 +464,7 @@ function readSplit(record: Record<string, unknown>, lesson: LessonState, current
       if (!/^draft-\S+$/.test(id) || usedIds.has(id)) throw new StudyError(503, "计划不成立");
       usedIds.add(id);
       const previous = subNodes.at(-1);
-      const allowed = previous ? [previous.id] : current.prerequisiteIds;
+      const allowed = previous ? [previous.id] : currentPrereqs;
       const supplied = entry.prerequisiteIds;
       const prerequisites = supplied === undefined ? allowed : readPrerequisiteIds(supplied);
       if (prerequisites.some((item) => !allowed.includes(item)) || new Set(prerequisites).size !== prerequisites.length) {
@@ -478,7 +481,7 @@ function readSplit(record: Record<string, unknown>, lesson: LessonState, current
     const replacement = {
       ...current,
       prerequisiteIds: [
-        ...current.prerequisiteIds.filter((id) => !first.prerequisiteIds.includes(id)),
+        ...currentPrereqs.filter((id) => !first.prerequisiteIds.includes(id)),
         subNodes[subNodes.length - 1].id,
       ],
     };
@@ -741,17 +744,21 @@ async function adaptPracticeHint(
 ): Promise<void> {
   const answer = action.answer?.trim() || "";
   const thinking = action.thinking?.trim() || "";
-  if (!answer && !thinking) return;
   const graph = await loadGraph(dir);
   const propositionText = graph.propositions.find((item) => item.id === problem.propositionId)?.text ?? "";
   const secrets = practiceSecrets(propositionText, problem.solution, session.goal, problem.sources);
-  const baseHint = problem.baseHint ?? problem.hint;
+  const rawBase = problem.baseHint ?? problem.hint;
+  const safeBase = rawBase && !containsSecret(rawBase, secrets) ? rawBase : SAFE_HINT_FALLBACK;
+  problem.baseHint = safeBase;
+  if (!answer && !thinking) {
+    problem.hint = safeBase;
+    return;
+  }
   const adapted = await askModel("practice-hint", {
-    prompt: problem.prompt, rubric: problem.rubric, baseHint, answer, thinking,
+    prompt: problem.prompt, rubric: problem.rubric, baseHint: safeBase, answer, thinking,
   }, options).catch(() => undefined);
   const hint = typeof adapted?.hint === "string" ? adapted.hint.trim() : "";
-  problem.baseHint = baseHint;
-  problem.hint = hint && !containsSecret(hint, secrets) ? hint : baseHint;
+  problem.hint = hint && !containsSecret(hint, secrets) ? hint : safeBase;
 }
 
 async function settlePractice(
@@ -979,7 +986,11 @@ async function project(dir: string, session: StudySession): Promise<Record<strin
         .map(({ propositionId, prompt, passed, assisted }) => ({ propositionId, prompt, passed, assisted: assisted === true }));
       return { ...head, roundResults };
     }
-    return projectPractice(head, requirePractice(session));
+    const practice = requirePractice(session);
+    const propositionText = practice.phase === "problem" && practice.problem?.hintShown
+      ? (await loadGraph(dir)).propositions.find((item) => item.id === practice.problem?.propositionId)?.text ?? ""
+      : "";
+    return projectPractice(head, practice, session.goal, propositionText);
   }
   return projectLesson(dir, head, session);
 }
@@ -987,6 +998,8 @@ async function project(dir: string, session: StudySession): Promise<Record<strin
 function projectPractice(
   head: { id: string; mode: "lesson" | "practice"; revision: number; kind: ViewKind },
   practice: NonNullable<StudySession["practice"]>,
+  goal: string,
+  propositionText: string,
 ): Record<string, unknown> {
   if (practice.phase === "problem") {
     const problem = practice.problem;
@@ -999,7 +1012,10 @@ function projectPractice(
       promptId: problem.promptId,
       prompt: problem.prompt,
     };
-    if (problem.hintShown && problem.hint) view.hint = problem.hint;
+    if (problem.hintShown && problem.hint) {
+      const secrets = practiceSecrets(propositionText, problem.solution, goal, problem.sources);
+      view.hint = containsSecret(problem.hint, secrets) ? SAFE_HINT_FALLBACK : problem.hint;
+    }
     return view;
   }
   const result = practice.result;
@@ -1460,11 +1476,14 @@ function practiceSecrets(
 }
 
 function containsSecret(prompt: string, secrets: string[]): boolean {
-  const fold = (value: string) => value.toLowerCase().replace(/[\s`*_~]+/g, "");
-  const folded = fold(prompt);
+  const fold = (value: string) => value.toLowerCase().replace(/[\s`*_~\\]+/g, "");
+  const rendered = renderMarkdownHtml(prompt, { compact: true }).plainText;
+  const candidates = [fold(prompt), fold(rendered)];
   return secrets.some((secret) => {
     const cleaned = fold(secret);
-    return cleaned !== "" && folded.includes(cleaned);
+    const renderedSecret = fold(renderMarkdownHtml(secret, { compact: true }).plainText);
+    return (cleaned !== "" && candidates.some((text) => text.includes(cleaned))) ||
+      (renderedSecret !== "" && candidates.some((text) => text.includes(renderedSecret)));
   });
 }
 

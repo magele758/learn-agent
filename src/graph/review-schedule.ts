@@ -84,11 +84,15 @@ function practiceHistory(graph: Graph, propositionId: string): TimedPractice[] {
   return matched.map(({ row, at }) => ({ row, at }));
 }
 
+function rowCalibration(row: PracticeResult): CalibrationTag {
+  return row.calibration ?? classifyCalibration(row.passed, row.confidence);
+}
+
 function trailingIndependentPasses(history: TimedPractice[]): number {
   let streak = 0;
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const row = history[index]?.row;
-    if (!row || !row.passed || row.assisted === true || row.confidence === "low") break;
+    if (!row || !row.passed || row.assisted === true || rowCalibration(row) === "fragile") break;
     streak += 1;
   }
   return streak;
@@ -160,7 +164,7 @@ function scheduleProposition(graph: Graph, proposition: Proposition, now: Date):
       reason = REASON_STABLE;
     }
   } else {
-    calibration = classifyCalibration(latest.row.passed, latest.row.confidence);
+    calibration = rowCalibration(latest.row);
     if (!latest.row.passed) {
       priority = "urgent-repair";
       intervalDays = 0;

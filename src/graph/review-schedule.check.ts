@@ -274,12 +274,22 @@ function run(): void {
 
   const fragileReset = buildReviewQueue(graphOf([
     proposition("fragile-streak", "stable"),
+    proposition("fragile-tag-only", "stable"),
   ], [
     practice({ id: "fs1", propositionId: "fragile-streak", passed: true, confidence: "low", practicedAt: shift(-2) }),
     practice({ id: "fs2", propositionId: "fragile-streak", passed: true, confidence: "low", practicedAt: shift(-1) }),
     practice({ id: "fs3", propositionId: "fragile-streak", passed: true, confidence: "medium", practicedAt: shift(0) }),
+    practice({ id: "ft1", propositionId: "fragile-tag-only", passed: true, calibration: "fragile", practicedAt: shift(-2) }),
+    practice({ id: "ft2", propositionId: "fragile-tag-only", passed: true, practicedAt: shift(0) }),
   ]), NOW);
   check(item(fragileReset, "fragile-streak")?.intervalDays === 1, `fragile passes inflated streak: intervalDays=${String(item(fragileReset, "fragile-streak")?.intervalDays)}`);
+  check(item(fragileReset, "fragile-tag-only")?.intervalDays === 1, `calibration-only fragile pass inflated streak: intervalDays=${String(item(fragileReset, "fragile-tag-only")?.intervalDays)}`);
+  const fragileLatest = buildReviewQueue(graphOf([
+    proposition("fragile-latest", "stable"),
+  ], [
+    practice({ id: "fl1", propositionId: "fragile-latest", passed: true, calibration: "fragile", practicedAt: shift(0) }),
+  ]), NOW);
+  check(item(fragileLatest, "fragile-latest")?.priority === "assisted-retest" && item(fragileLatest, "fragile-latest")?.calibration === "fragile", "persisted fragile calibration without confidence was ignored");
 }
 
 try {

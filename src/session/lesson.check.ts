@@ -723,13 +723,28 @@ async function auditEdgeCases(dir: string): Promise<void> {
   let practiceView = await startStudy(dir, { mode: "practice", propositionIds: ["prop-secret-claim"] }, { complete: hintModel });
   for (const leaky of [
     "不要忘了 主张-靠泊吃水规则",
+    "不要忘了 主张\\-靠泊吃水规则",
+    "[Secret Source Quote Alpha](https://example.com)",
     `参考原文 ${quoteSecret.toLowerCase()}`,
-    `答案是 ${SOLUTION.toUpperCase()}`,
+    `答案是 **${SOLUTION.toUpperCase()}**`,
   ]) {
     leakHint = leaky;
     practiceView = await act(dir, practiceView, { type: "hint", promptId: String(practiceView.promptId), thinking: "卡住了" }, hintModel);
     check(practiceView.hint === "看看水面下的部分", `adaptive hint leaked secret: ${String(practiceView.hint)}`);
   }
+
+  // 1b. Legacy persisted practice session whose stored base hint leaks a secret must be sanitized on hint and reopen.
+  const legacyPractice = await loadSession(dir, String(practiceView.id));
+  if (legacyPractice.practice?.problem) {
+    legacyPractice.practice.problem.hint = `旧提示泄露了 ${SOLUTION}`;
+    delete (legacyPractice.practice.problem as { baseHint?: string }).baseHint;
+    legacyPractice.practice.problem.hintShown = true;
+    await writeFile(sessionFile(dir, legacyPractice.id), `${JSON.stringify(legacyPractice)}\n`);
+  }
+  const reopenedLegacy = await readStudy(dir, legacyPractice.id);
+  check(typeof reopenedLegacy.hint === "string" && !String(reopenedLegacy.hint).includes(SOLUTION), "reopened legacy session disclosed leaky hint");
+  const hintedLegacy = await act(dir, reopenedLegacy, { type: "hint", promptId: String(reopenedLegacy.promptId) }, hintModel);
+  check(typeof hintedLegacy.hint === "string" && !String(hintedLegacy.hint).includes(SOLUTION), "legacy hint action disclosed leaky baseHint");
 
   // 2. Reused stable proposition chosen as free-goal goalNodeId must NEVER be marked reused/skipped.
   const freeGoalModel = async (prompt: string): Promise<string> => {
@@ -859,12 +874,18 @@ async function auditEdgeCases(dir: string): Promise<void> {
     `stale held/reused leaked after prepending unheld prereq: ${JSON.stringify(prepNodes)}`,
   );
 
-  // 4b: duplicate prerequisiteIds in make-plan are deduplicated so split-step omitting prerequisiteIds succeeds
+  // 4b: duplicate prerequisiteIds (including legacy persisted duplicates on disk) are deduplicated so split-step succeeds
   let rv3 = await startStudy(subDir, { mode: "lesson", goal: "学习链式前置与链式替代命题" }, { complete: revModel });
   rv3 = await act(subDir, rv3, { type: "answer", promptId: String(rv3.promptId), answer: "不清楚" }, revModel);
   rv3 = await act(subDir, rv3, { type: "continue" }, revModel);
+  const storedLegacyDup = await loadSession(subDir, String(rv3.id));
+  const goalNode = storedLegacyDup.lesson?.nodes.find((n) => n.id === "draft-chain-goal");
+  if (goalNode) {
+    goalNode.prerequisiteIds = ["prop-chain-b", "prop-chain-b"];
+    await writeFile(sessionFile(subDir, storedLegacyDup.id), `${JSON.stringify(storedLegacyDup)}\n`);
+  }
   rv3 = await act(subDir, rv3, { type: "split-step", promptId: String(rv3.promptId) }, revModel);
-  check(rv3.kind === "predict" && currentId(rv3) === "draft-dedup-sub", "split-step failed on deduplicated prerequisites");
+  check(rv3.kind === "predict" && currentId(rv3) === "draft-dedup-sub", "split-step failed on legacy duplicate prerequisites");
 
   // 4c: confirm lesson.proposed after proposed graph ID falls outside top-6 of retrievePriorContext
   let rv2 = await startStudy(subDir, { mode: "lesson", goal: "学习链式前置与链式替代命题" }, { complete: revModel });
