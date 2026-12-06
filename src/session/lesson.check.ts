@@ -1,13 +1,15 @@
 import { GRAPH_FILE } from "../graph/store.ts";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { loadGraph, saveGraph } from "../graph/store.ts";
-import { emptyGraph } from "../graph/types.ts";
+import { emptyGraph, type Graph } from "../graph/types.ts";
+import type { PriorContextQuery, PriorContextResult } from "../graph/prior-context.ts";
 import { actStudy, listStudy, readStudy, startStudy } from "./lesson.ts";
 import { loadSession, sessionFile } from "./lesson-store.ts";
 import { StudyError } from "./lesson-types.ts";
-import type { StudyAction } from "./lesson-types.ts";
+import type { DraftNode, PlanView, StudyAction } from "./lesson-types.ts";
 
 const reasons: string[] = [];
 const SOLUTION = "先安排吃水更深的船";
@@ -30,6 +32,9 @@ async function main(): Promise<void> {
     await confirmHeld(dir);
     await revisedGoalAndRecovery(dir);
     await practiceFlow(dir);
+    await crossSessionReuse(path.join(dir, "reuse"));
+    await splitStepsAndCheckCalibration(path.join(dir, "split"));
+    await adaptiveHintAndPracticeCalibration(path.join(dir, "adaptive"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -41,10 +46,15 @@ async function main(): Promise<void> {
   console.log("ok");
 }
 
-async function complete(prompt: string): Promise<string> {
+function modelRequest(prompt: string) {
   const line = prompt.split("\n", 1)[0] ?? "";
   const task = line.replace(/^TASK /, "");
   const payload = JSON.parse(prompt.slice(line.length + 1)) as Record<string, unknown>;
+  return { task, payload };
+}
+
+async function complete(prompt: string): Promise<string> {
+  const { task, payload } = modelRequest(prompt);
   const goal = typeof payload.goal === "string" ? payload.goal : "";
   if (task === "probe-question") {
     if (goal.includes("理由甲")) return JSON.stringify({ prompt: "测量甲：这条理由哪里不够？" });
@@ -145,11 +155,17 @@ async function complete(prompt: string): Promise<string> {
 }
 
 async function differentReasons(dir: string): Promise<void> {
-  const first = await startStudy(dir, { mode: "lesson", goal: "结论一样，理由甲" }, { complete });
+  const first = await startStudy(dir, { mode: "lesson", goal: "结论一样，理由甲" }, {
+    complete: async (prompt) => {
+      check(!("knownPrerequisites" in modelRequest(prompt).payload), "empty graph sent prior context to the model");
+      return complete(prompt);
+    },
+  });
   const second = await startStudy(dir, { mode: "lesson", goal: "结论一样，理由乙" }, { complete });
   check(first.kind === "probe" && first.prompt === "测量甲：这条理由哪里不够？", `reason A prompt=${String(first.prompt)}`);
   check(second.kind === "probe" && second.prompt === "测量乙：另一条理由哪里不够？", `reason B prompt=${String(second.prompt)}`);
   check(!("plan" in first) && !("sources" in first), "probe view leaked plan or sources");
+  check(!("priorContext" in first), "empty graph exposed prior context");
   const graph = await loadGraph(dir);
   check(graph.propositions.length === 0, `empty start wrote ${String(graph.propositions.length)} propositions`);
 }
@@ -395,6 +411,289 @@ async function revisedGoalAndRecovery(dir: string): Promise<void> {
   check(recovered.kind === "lesson-end" && recovered.claimsSaved === true, "session remained deadlocked after permanent pending error");
 }
 
+// This contract fixture exercises non-empty retrieval while the graph shard is still a stub.
+function fixturePriorContext(graph: Graph, query: PriorContextQuery): PriorContextResult {
+  const matches = graph.topic === "port" && query.goal === "复用港口基础" && query.targetId === "prop-reuse-target"
+    ? graph.propositions.filter(({ id }) => id === "prop-reuse-stable" || id === "prop-reuse-learning")
+    : [];
+  return {
+    items: matches.map(({ id, text, status, evidence }) => ({
+      id, text, status, evidenceSummary: evidence.join("；"), relation: "prerequisite",
+    })),
+    allowedExistingIds: matches.map(({ id }) => id),
+    reusedStableIds: matches.filter(({ status }) => status === "stable").map(({ id }) => id),
+  };
+}
+
+async function lessonWithPriorFixture(): Promise<typeof import("./lesson.ts")> {
+  const lessonUrl = new URL("./lesson.ts?fixture=prior-context", import.meta.url);
+  const realPriorUrl = new URL("../graph/prior-context.ts", import.meta.url);
+  const source = `export { classifyCalibration } from ${JSON.stringify(realPriorUrl.href)};
+    export const retrievePriorContext = ${fixturePriorContext.toString()};`;
+  const fixtureUrl = "data:text/javascript," + encodeURIComponent(source);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === lessonUrl.href && specifier === "../graph/prior-context.ts") {
+        return { url: fixtureUrl, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    return await import(lessonUrl.href);
+  } finally {
+    hooks.deregister();
+  }
+}
+
+async function crossSessionReuse(dir: string): Promise<void> {
+  const fixture = await lessonWithPriorFixture();
+  const target = "prop-reuse-target";
+  const stable = "prop-reuse-stable";
+  const learning = "prop-reuse-learning";
+  const unrelated = "prop-reuse-unrelated";
+  const graph = emptyGraph("port");
+  const stableProp = { id: stable, text: PREREQUISITE_CLAIM, status: "stable" as const, evidence: ["上一课独立答对"] };
+  graph.propositions.push(
+    stableProp,
+    { id: target, text: GOAL_CLAIM, status: "unknown", evidence: [] },
+    { id: unrelated, text: OTHER, status: "stable", evidence: [] },
+  );
+  await saveGraph(dir, graph);
+  const goal = "复用港口基础";
+  const request = { mode: "lesson", goal, targetId: target } as const;
+  let includeUnrelated = true;
+  let priorInProbe: unknown;
+  let priorInPlan: unknown;
+  const model = async (prompt: string): Promise<string> => {
+    const { task, payload } = modelRequest(prompt);
+    if (task === "probe-question") priorInProbe = payload.knownPrerequisites;
+    if (task === "make-plan" || task === "revise-plan") {
+      if (task === "make-plan") priorInPlan = payload.knownPrerequisites;
+      else check(!("knownPrerequisites" in payload), "revision sent stale prior context");
+      const priorIds = task === "revise-plan"
+        ? payload.text === "去掉已会" ? [] : [stable]
+        : [stable, learning, ...(includeUnrelated ? [unrelated] : [])];
+      return JSON.stringify({
+        changeReason: "从可用水深继续",
+        goalNodeId: target,
+        nodes: [
+          ...priorIds.map((id) => ({ id, label: id, text: "模型改写不得覆盖图谱原文", prerequisiteIds: [] })),
+          { id: target, label: "港口调度", text: GOAL_CLAIM, prerequisiteIds: priorIds },
+        ],
+      });
+    }
+    return complete(prompt);
+  };
+  const started = await fixture.startStudy(dir, request, { complete: model });
+  const query = { goal, targetId: target };
+  const initial = fixturePriorContext(graph, query).items;
+  check(JSON.stringify(priorInProbe) === JSON.stringify(initial), "probe did not send stable prior context");
+  check(JSON.stringify(started.priorContext) === JSON.stringify(initial), "probe did not expose stable prior context");
+  graph.propositions.push({ id: learning, text: "安全余量要纳入靠泊判断。", status: "learning", evidence: ["上一题靠提示"] });
+  await saveGraph(dir, graph);
+  const submitProbe = () => act(dir, started, { type: "answer", promptId: String(started.promptId), answer: "看水深" }, model, fixture.actStudy);
+  await rejects(submitProbe(), 503, "计划带进了无关命题");
+  includeUnrelated = false;
+  let view = await submitProbe();
+  const refreshed = fixturePriorContext(graph, query).items;
+  check(JSON.stringify(priorInPlan) === JSON.stringify(refreshed), "plan did not refresh the graph after starting the lesson");
+  check(JSON.stringify(view.priorContext) === JSON.stringify(refreshed), "plan view lost the refreshed context");
+  const planned = (view.plan as PlanView).nodes;
+  check(planned.some((node) => node.id === stable && node.reused && node.state === "held"), "stable prior did not become reused and held");
+  check(planned.some((node) => node.id === learning && !node.reused && node.state === "pending"), "unsteady prior was treated as held");
+
+  const savedGraph = await loadGraph(dir);
+  savedGraph.topic = "prior no longer returned";
+  await saveGraph(dir, savedGraph);
+  view = await act(dir, view, { type: "revise", text: "保留稳定前置" }, model, fixture.actStudy);
+  check(!("priorContext" in view), "revision kept stale projected context");
+  check((view.plan as PlanView).nodes.some((node) => node.id === stable && node.reused), "revision lost the formerly accepted stable ID");
+  const dropped = await act(dir, view, { type: "revise", text: "去掉已会" }, model, fixture.actStudy);
+  check(dropped.requiresPlanConfirmation === true, "discarding a reused stable step skipped confirmation");
+  view = await act(dir, dropped, { type: "continue" }, model, fixture.actStudy);
+  check(view.kind === "predict" && currentId(view) === target, "reused stable prerequisite was re-taught");
+  view = await act(dir, view, { type: "answer", promptId: String(view.promptId), answer: "先看吃水" }, model, fixture.actStudy);
+  view = await act(dir, view, { type: "answer", promptId: String(view.promptId), answer: "先靠 8 米" }, model, fixture.actStudy);
+  const saved = await act(dir, view, { type: "save-claims" }, model, fixture.actStudy);
+  const finalGraph = await loadGraph(dir);
+  check(saved.claimsSaved === true && finalGraph.propositions.length === graph.propositions.length, "saving duplicated an existing proposition");
+  check(finalGraph.propositions.find((node) => node.id === stable)?.text === stableProp.text, "saving rewrote a graph proposition");
+  check(finalGraph.dependencies.some((edge) => edge.prerequisiteId === stable && edge.targetId === target), "saving lost the reused dependency");
+  check(!finalGraph.reasoning.some((step) => step.propositionId === stable), "saving attributed new teaching to a skipped step");
+}
+
+async function splitStepsAndCheckCalibration(dir: string): Promise<void> {
+  const goal = "draft-goal-port";
+  const repair = "draft-prereq-port";
+  const depth: DraftNode = { id: "draft-depth", label: "水深", text: "水深是水面到河底的垂直距离。", prerequisiteIds: [] };
+  const margin: DraftNode = { id: "draft-margin", label: "余量", text: "靠泊须留出船底安全余量。", prerequisiteIds: [] };
+  const first = { id: "draft-window", label: "水深窗口", text: "潮位能改变可用水深。", prerequisiteIds: [depth.id] };
+  const second = { id: "draft-clearance", label: "净空", text: "从可用水深扣除吃水可得船底净空。" };
+  const graph = emptyGraph("split");
+  graph.propositions.push({ id: "draft-occupied", text: "已保留的命题。", status: "stable", evidence: [] });
+  await saveGraph(dir, graph);
+  let subNodes: unknown[] = [first, second];
+  const calls = new Map<string, Record<string, unknown>>();
+  const model = async (prompt: string): Promise<string> => {
+    const { task, payload } = modelRequest(prompt);
+    calls.set(task, payload);
+    if (task === "make-plan") {
+      return JSON.stringify({
+        changeReason: "先比较可用水深",
+        goalNodeId: goal,
+        nodes: [
+          depth,
+          margin,
+          { id: repair, label: "靠泊顺序", text: PREREQUISITE_CLAIM, prerequisiteIds: [depth.id, margin.id] },
+          { id: goal, label: "港口调度", text: GOAL_CLAIM, prerequisiteIds: [repair] },
+        ],
+      });
+    }
+    if (task === "split-step") return JSON.stringify({ changeReason: "先算清净空", subNodes });
+    return complete(prompt);
+  };
+  const answer = (view: Record<string, unknown>, value: string, extra: Partial<StudyAction> = {}) =>
+    act(dir, view, { ...extra, type: "answer", promptId: String(view.promptId), answer: value }, model);
+  let view = await startStudy(dir, { mode: "lesson", goal: "拆开靠泊前置" }, { complete: model });
+  await rejects(act(dir, view, { type: "split-step", promptId: String(view.promptId) }, model), 409);
+  view = await answer(view, "看水深");
+  await rejects(act(dir, view, { type: "split-step" }, model), 409);
+  for (const id of [depth.id, margin.id, repair]) {
+    view = await act(dir, view, { type: "revise", text: `已会 ${id}` }, model);
+  }
+  view = await act(dir, view, { type: "continue" }, model);
+  await rejects(act(dir, view, { type: "split-step", promptId: "stale" }, model), 409);
+  check(!calls.has("split-step"), "invalid phase or stale prompt reached the splitter");
+  view = await answer(view, "凭船长猜");
+  view = await answer(view, "不会", { confidence: "high", thinking: "  我把船长当作吃水。  " });
+  const retry = calls.get("retry-check");
+  check(retry?.calibration === "overconfident" && retry.confidence === "high" && retry.thinking === "我把船长当作吃水。", "retry lost the overconfident misconception");
+  view = await answer(view, "还是不会", { confidence: "high", thinking: "  我只看潮位。  " });
+  const repairCall = calls.get("repair-question");
+  check(repairCall?.calibration === "overconfident" && repairCall.thinking === "我只看潮位。", "repair lost the overconfident misconception");
+  check(view.kind === "repair" && currentId(view) === repair, "split fixture did not reach repair");
+
+  const split = { type: "split-step", requestId: "req-repair-split", promptId: String(view.promptId), text: "  净空是什么意思？  " } as const;
+  const before = view;
+  for (const invalid of [
+    [],
+    [first, second, { ...second, id: "draft-third" }],
+    [{ ...first, id: "prop-not-draft" }],
+    [{ ...first, id: "draft-occupied" }],
+    [{ ...first, id: depth.id }],
+    [first, { ...second, id: first.id }],
+    [{ ...first, prerequisiteIds: [repair] }],
+    [{ ...first, prerequisiteIds: [second.id] }, second],
+  ]) {
+    subNodes = invalid;
+    await rejects(act(dir, before, split, model), 503, "计划不成立");
+  }
+  check(JSON.stringify(await readStudy(dir, String(before.id))) === JSON.stringify(before), "rejected split changed the lesson");
+  subNodes = [first, second];
+  view = await act(dir, before, split, model);
+  check(JSON.stringify(await act(dir, before, split, model)) === JSON.stringify(view), "retrying the split inserted steps twice");
+  const splitCall = calls.get("split-step");
+  check(splitCall?.reason === "净空是什么意思？" && (splitCall.currentNode as DraftNode).id === repair, "split missed the reason or current claim");
+  check((splitCall?.prerequisites as DraftNode[]).map(({ id }) => id).join(",") === [depth.id, margin.id].join(","), "split missed the original prerequisites");
+  const plan = view.plan as PlanView;
+  const idsBefore = (id: string) => plan.nodes.find((node) => node.id === id)?.prerequisiteIds.join(",");
+  check(plan.version === (before.plan as PlanView).version + 1 && plan.changeReason === "先算清净空", "split did not advance the plan version");
+  check(idsBefore(first.id) === depth.id && idsBefore(second.id) === first.id && idsBefore(repair) === [margin.id, second.id].join(","), "split did not wire the new chain and untouched prerequisite");
+  check(view.kind === "predict" && currentId(view) === first.id && calls.get("predict-question")?.claim === first.text, "split did not teach the first new premise");
+  check(view.promptId !== before.promptId && !("explanation" in view) && JSON.stringify(view.transcript).includes("先算清净空"), "split did not publish a fresh prompt and reason");
+
+  view = await answer(view, "先找潮位");
+  view = await answer(view, "先比较吃水", { confidence: "low", thinking: "  水深随潮位上升。 " });
+  check(view.kind === "predict" && currentId(view) === second.id, "clearing the first split step skipped the second");
+  view = await answer(view, "算船底距");
+  view = await answer(view, "先比较吃水", { confidence: "medium", thinking: " 扣掉吃水就是净空。 " });
+  check(view.kind === "predict" && currentId(view) === repair, "clearing the split steps skipped the original repair");
+  view = await answer(view, "再比较余量");
+  view = await answer(view, "先比较吃水", { confidence: "high" });
+  check(view.kind === "check" && currentId(view) === goal, "clearing the repair did not resume the blocked goal");
+
+  const single = { id: "draft-safety-window", label: "安全窗口", text: "净空达到余量时才能通过。" };
+  subNodes = [single];
+  view = await act(dir, view, { type: "split-step", promptId: String(view.promptId) }, model);
+  const singleNodes = (view.plan as PlanView).nodes;
+  check(view.kind === "predict" && currentId(view) === single.id, "splitting a check did not publish its new prediction");
+  check(singleNodes.find(({ id }) => id === single.id)?.prerequisiteIds.join(",") === repair, "single split did not inherit the original prerequisite");
+  check(calls.get("split-step")?.reason === "这一步跨度太大，请拆出前置小步", "split without a learner reason missed the default");
+  view = await answer(view, "先看净空");
+  view = await answer(view, "先比较吃水", { confidence: "high" });
+  check(view.kind === "predict" && currentId(view) === goal, "clearing the single split did not return to the original step");
+  view = await answer(view, "按窗口靠泊");
+  view = await answer(view, "先靠 8 米", { confidence: "high" });
+  await rejects(act(dir, view, { type: "split-step", promptId: String(view.promptId) }, model), 409);
+  const stored = await loadSession(dir, String(view.id));
+  const records = stored.lesson?.records.filter((record) => record.kind === "checked-step");
+  check(records?.length === 5, "failed checks created checked-step records");
+  check(records?.[0]?.calibration === "fragile" && records[0].thinking === "水深随潮位上升。" && records[0].confidence === "low", "fragile check was not saved on the lesson");
+  check(records?.[1]?.calibration === "calibrated", "calibrated check was not saved on the lesson");
+  const saved = await act(dir, view, { type: "save-claims" }, model);
+  const savedGraph = await loadGraph(dir);
+  const idsByText = new Map(savedGraph.propositions.map(({ id, text }) => [text, id]));
+  const step = (text: string) => savedGraph.reasoning.find((row) => row.propositionId === idsByText.get(text));
+  check(saved.claimsSaved === true && savedGraph.dependencies.length === 6, "split plan could not be saved as a graph");
+  check(step(first.text)?.prerequisiteIds?.[0] === idsByText.get(depth.text) && step(second.text)?.prerequisiteIds?.[0] === idsByText.get(first.text), "saved split claims lost their dependency chain");
+  check(step(first.text)?.thinking === "水深随潮位上升。" && step(first.text)?.confidence === "low", "graph lost the fragile check evidence");
+  check(step(second.text)?.thinking === "扣掉吃水就是净空。" && step(second.text)?.confidence === "medium", "graph lost the calibrated check evidence");
+  check(savedGraph.propositions.find((node) => node.text === first.text)?.evidence.some((item) => item.includes("[fragile]")) === true, "graph missed the fragile calibration tag");
+}
+
+async function adaptiveHintAndPracticeCalibration(dir: string): Promise<void> {
+  const graph = emptyGraph("adaptive");
+  graph.propositions.push({ id: "prop-hint", text: SHIP, status: "unknown", evidence: [] });
+  await saveGraph(dir, graph);
+  const start = () => startStudy(dir, { mode: "practice", propositionIds: ["prop-hint"] }, { complete });
+  let hintAttempts = 0;
+  let hintReply: unknown = "先比较两艘船的吃水约束";
+  const grades: Record<string, unknown>[] = [];
+  const model = async (prompt: string): Promise<string> => {
+    const { task, payload } = modelRequest(prompt);
+    if (task === "practice-hint") {
+      hintAttempts += 1;
+      check(payload.baseHint === "看看水面下的部分" && !("solution" in payload), "adaptive hint missed the base hint or received the solution");
+      if (hintAttempts === 1) check(payload.answer === "先看船长" && payload.thinking === "水位偏低", "adaptive hint missed the trimmed draft");
+      if (hintReply instanceof Error) throw hintReply;
+      return JSON.stringify({ hint: hintReply });
+    }
+    if (task === "grade-practice") grades.push(payload);
+    return complete(prompt);
+  };
+  let view = await start();
+  await rejects(act(dir, view, { type: "split-step", promptId: String(view.promptId) }, model), 409);
+  const hint = (draft: Partial<StudyAction>) => act(dir, view, { ...draft, type: "hint", promptId: String(view.promptId) }, model);
+  view = await hint({ answer: "  ", thinking: "  " });
+  check(view.hint === "看看水面下的部分" && hintAttempts === 0, "empty hint request called the model");
+  view = await hint({ answer: " 先看船长 ", thinking: " 水位偏低 " });
+  check(view.hint === hintReply, "adaptive hint did not replace the original clue");
+  for (const invalid of [SOLUTION.split("").join(" "), " ", {}, new Error("unavailable")]) {
+    hintReply = invalid;
+    view = await hint({ thinking: "还是没想通" });
+    check(view.hint === "看看水面下的部分" && !JSON.stringify(view).includes(SOLUTION), "invalid adaptive hint did not safely fall back");
+  }
+  check(hintAttempts === 5, "draft thinking alone did not trigger hint adaptation");
+
+  for (const { answer, confidence, calibration } of [
+    { answer: SOLUTION, confidence: "low", calibration: "fragile" },
+    { answer: "只按到达顺序", confidence: "high", calibration: "overconfident" },
+    { answer: SOLUTION, confidence: "high", calibration: "calibrated" },
+  ] as const) {
+    const prompt = { type: "answer", promptId: String(view.promptId), answer, thinking: "  比较吃水限制。  ", confidence } as const;
+    const result = await act(dir, view, prompt, model);
+    const graded = grades.at(-1);
+    check(graded?.thinking === "比较吃水限制。" && graded.confidence === confidence, "practice grader missed learner thinking or confidence");
+    check(result.calibration === calibration && result.thinking === "比较吃水限制。" && result.confidence === confidence, "practice result lost its calibration data");
+    check(result.assisted === ("hint" in view), "adaptive hint changed the assisted flag");
+    check(JSON.stringify(await readStudy(dir, String(view.id))) === JSON.stringify(result), "practice calibration changed on reopen");
+    const saved = (await loadGraph(dir)).practice.find((item) => item.sessionId === view.id);
+    check(saved?.calibration === calibration && saved.thinking === result.thinking && saved.confidence === confidence, "practice calibration data did not reach the graph");
+    if (calibration !== "calibrated") view = await start();
+  }
+}
+
 function nodeLabels(view: Record<string, unknown>): string[] {
   const plan = view.plan as { nodes?: Array<{ label: string }> } | undefined;
   return (plan?.nodes ?? []).map((node) => node.label);
@@ -414,8 +713,10 @@ async function act(
   dir: string,
   view: Record<string, unknown>,
   action: Omit<StudyAction, "requestId" | "revision"> & { requestId?: string },
+  model = complete,
+  apply = actStudy,
 ): Promise<Record<string, unknown>> {
-  return actStudy(
+  return apply(
     dir,
     String(view.id),
     {
@@ -423,17 +724,17 @@ async function act(
       revision: view.revision as number,
       ...action,
     },
-    { complete },
+    { complete: model },
   );
 }
 
-async function rejects(run: Promise<unknown>, status: number): Promise<void> {
+async function rejects(run: Promise<unknown>, status: number, message?: string): Promise<void> {
   try {
     await run;
     reasons.push(`expected ${String(status)}`);
   } catch (error) {
     const actual = error instanceof StudyError ? error.status : 0;
-    if (actual !== status) {
+    if (actual !== status || (message !== undefined && (error as Error).message !== message)) {
       reasons.push(`expected ${String(status)} got ${String(actual)} ${error instanceof Error ? error.message : String(error)}`);
     }
   }

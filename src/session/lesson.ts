@@ -1,9 +1,10 @@
 import { clipPlainText, loadClip } from "../reading/clips.ts";
 import { loadDocument } from "../reading/import-pdf.ts";
 import { randomUUID } from "node:crypto";
+import { classifyCalibration, retrievePriorContext } from "../graph/prior-context.ts";
 import { commitStudyBatch, type StudyBatch, type StudyOperation } from "../graph/study-write.ts";
 import { loadGraph } from "../graph/store.ts";
-import type { Proposition, PropositionSource } from "../graph/types.ts";
+import type { Graph, Proposition, PropositionSource } from "../graph/types.ts";
 import { askModel, requireText } from "./lesson-model.ts";
 import { listSessions, loadSession, saveSession, withSessions } from "./lesson-store.ts";
 import {
@@ -100,8 +101,13 @@ async function startLesson(
     const excerpt = text.length <= 14000 ? text : text.slice(0, 9500) + "\n[…]\n" + text.slice(-4500);
     session.chapter = { title: clip.title, book: clip.title, excerpt };
   }
-  const asked = await askModel("probe-question", { goal, targetText: target?.text ?? null, chapter: session.chapter }, options);
+  const prior = priorForLesson(graph, session);
+  const asked = await askModel("probe-question", {
+    goal, targetText: target?.text ?? null, chapter: session.chapter,
+    knownPrerequisites: prior.items.length ? prior.items : undefined,
+  }, options);
   session.lesson = blankLesson(requireText(asked, "prompt"));
+  if (prior.items.length) session.lesson.priorContext = prior.items;
   session.transcript.push(tutor(session.lesson.prompt));
   await saveSession(dir, session);
   return session;
@@ -186,6 +192,14 @@ async function actLesson(
     else await revisePlan(dir, session, action, options);
     return;
   }
+  if (action.type === "split-step") {
+    if ((lesson.phase !== "predict" && lesson.phase !== "check" && lesson.phase !== "repair") || !lesson.currentId) {
+      throw new StudyError(409, "现在不能拆分步骤");
+    }
+    requirePrompt(action, lesson.promptId);
+    await splitStep(dir, session, lesson, nodeById(lesson, lesson.currentId), action, options);
+    return;
+  }
   if (action.type === "save-claims") {
     if (lesson.phase !== "lesson-end") throw new StudyError(409, "现在不能收成");
     await saveClaims(dir, session, action);
@@ -208,8 +222,14 @@ async function answerProbe(
   const verdict = readVerdict(judged.verdict);
   const reason = requireText(judged, "reason");
   session.transcript.push(learner(answer));
+  const graph = await loadGraph(dir);
+  const prior = priorForLesson(graph, session);
+  lesson.priorContext = prior.items.length ? prior.items : undefined;
+  const knownPrerequisites = lesson.priorContext;
   if (verdict === "unclear") {
-    const next = await askModel("probe-question", { goal: session.goal, chapter: session.chapter, again: true, probe, reason }, options);
+    const next = await askModel("probe-question", {
+      goal: session.goal, chapter: session.chapter, again: true, probe, reason, knownPrerequisites,
+    }, options);
     lesson.promptId = newId("prompt");
     lesson.prompt = requireText(next, "prompt");
     session.transcript.push(tutor(lesson.prompt));
@@ -217,19 +237,16 @@ async function answerProbe(
     await saveSession(dir, session);
     return;
   }
-  const graph = await loadGraph(dir);
   const planned = await askModel(
     "make-plan",
     { goal: session.goal, chapter: session.chapter, probe, verdict, reason, targetId: session.targetId ?? null,
-      targetText: graph.propositions.find((item) => item.id === session.targetId)?.text },
+      targetText: graph.propositions.find((item) => item.id === session.targetId)?.text, knownPrerequisites },
     options,
   );
-  const draft = readPlan(planned, graph, session.targetId, session.goal);
-  lesson.nodes = draft.nodes;
-  lesson.goalNodeId = draft.goalNodeId;
-  lesson.changeReason = draft.changeReason;
-  lesson.planVersion += 1;
-  lesson.currentId = nextTeachId(lesson);
+  const allowedExistingIds = new Set(prior.allowedExistingIds);
+  if (session.targetId) allowedExistingIds.add(session.targetId);
+  const draft = readPlan(planned, graph, allowedExistingIds, session.targetId, session.goal);
+  installPlan(lesson, draft, prior.reusedStableIds, session.targetId);
   lesson.phase = "plan";
   lesson.records.push({
     kind: "probe",
@@ -243,6 +260,7 @@ async function answerProbe(
     written: false,
   });
   if (verdict === "held") addHeld(lesson, draft.goalNodeId);
+  lesson.currentId = nextTeachId(lesson);
   session.transcript.push(tutor(draft.changeReason));
   if (session.targetId) {
     await commitExistingProbe(dir, session, action, graph);
@@ -302,16 +320,24 @@ async function continuePlan(
     await saveSession(dir, session);
     return;
   }
-  lesson.currentId = current;
-  const node = nodeById(lesson, current);
+  await openPrediction(session, lesson, nodeById(lesson, current), options);
+  accept(session, action);
+  await saveSession(dir, session);
+}
+
+async function openPrediction(
+  session: StudySession,
+  lesson: LessonState,
+  node: DraftNode,
+  options: StudyOptions | undefined,
+): Promise<void> {
   const asked = await askModel("predict-question", { goal: session.goal, label: node.label, claim: node.text }, options);
+  lesson.currentId = node.id;
   lesson.phase = "predict";
   lesson.promptId = newId("prompt");
   lesson.prompt = requireText(asked, "prompt");
   lesson.explanation = "";
   session.transcript.push(tutor(lesson.prompt));
-  accept(session, action);
-  await saveSession(dir, session);
 }
 
 async function revisePlan(
@@ -323,23 +349,9 @@ async function revisePlan(
   const lesson = requireLesson(session);
   const text = action.text?.trim() ?? "";
   if (!text) throw new StudyError(400, "回答是空的");
-  if (lesson.proposed) {
-    if (text !== "确认") throw new StudyError(400, "先确认，或继续保持原来的计划");
-    const graph = await loadGraph(dir);
-    remapUnwrittenProbeRecords(lesson, lesson.proposed.nodes, lesson.proposed.goalNodeId, graph.propositions);
-    lesson.nodes = lesson.proposed.nodes;
-    lesson.goalNodeId = lesson.proposed.goalNodeId;
-    lesson.changeReason = lesson.proposed.changeReason;
-    lesson.planVersion += 1;
-    lesson.heldIds = lesson.heldIds.filter((id) => lesson.nodes.some((node) => node.id === id));
-    lesson.proposed = null;
-    lesson.currentId = nextTeachId(lesson);
-    session.transcript.push(learner(text), tutor(lesson.changeReason));
-    accept(session, action);
-    await saveSession(dir, session);
-    return;
-  }
-  if (text.startsWith("已会 ")) {
+  const proposed = lesson.proposed;
+  if (proposed && text !== "确认") throw new StudyError(400, "先确认，或继续保持原来的计划");
+  if (!proposed && text.startsWith("已会 ")) {
     const id = text.slice("已会 ".length).trim();
     nodeById(lesson, id);
     addHeld(lesson, id);
@@ -350,6 +362,21 @@ async function revisePlan(
     return;
   }
   const graph = await loadGraph(dir);
+  const prior = priorForLesson(graph, session);
+  lesson.priorContext = prior.items.length ? prior.items : undefined;
+  const allowedExistingIds = new Set([...prior.allowedExistingIds, ...(lesson.reusedIds ?? [])]);
+  if (session.targetId) allowedExistingIds.add(session.targetId);
+  if (proposed) {
+    validatePlan(proposed.nodes, proposed.goalNodeId, new Set(graph.propositions.map((item) => item.id)), allowedExistingIds);
+    remapUnwrittenProbeRecords(lesson, proposed.nodes, proposed.goalNodeId, graph.propositions);
+    installPlan(lesson, proposed, prior.reusedStableIds, session.targetId);
+    lesson.proposed = null;
+    lesson.currentId = nextTeachId(lesson);
+    session.transcript.push(learner(text), tutor(lesson.changeReason));
+    accept(session, action);
+    await saveSession(dir, session);
+    return;
+  }
   const revised = await askModel(
     "revise-plan",
     {
@@ -358,10 +385,11 @@ async function revisePlan(
       targetId: session.targetId ?? null,
       nodes: lesson.nodes,
       chapter: session.chapter,
+      knownPrerequisites: lesson.priorContext,
     },
     options,
   );
-  const draft = readPlan(revised, graph, session.targetId, session.goal, lesson.nodes);
+  const draft = readPlan(revised, graph, allowedExistingIds, session.targetId, session.goal, lesson.nodes);
   const dropped = lesson.heldIds.filter((id) => !draft.nodes.some((node) => node.id === id));
   session.transcript.push(learner(text));
   if (dropped.length > 0) {
@@ -373,14 +401,86 @@ async function revisePlan(
     return;
   }
   remapUnwrittenProbeRecords(lesson, draft.nodes, draft.goalNodeId, graph.propositions);
-  lesson.nodes = draft.nodes;
-  lesson.goalNodeId = draft.goalNodeId;
-  lesson.changeReason = draft.changeReason;
-  lesson.planVersion += 1;
+  installPlan(lesson, draft, prior.reusedStableIds, session.targetId);
   lesson.currentId = nextTeachId(lesson);
   session.transcript.push(tutor(draft.changeReason));
   accept(session, action);
   await saveSession(dir, session);
+}
+
+async function splitStep(
+  dir: string,
+  session: StudySession,
+  lesson: LessonState,
+  node: DraftNode,
+  action: StudyAction,
+  options: StudyOptions | undefined,
+): Promise<void> {
+  const requestedReason = action.text?.trim();
+  const reason = requestedReason || "这一步跨度太大，请拆出前置小步";
+  const split = await askModel("split-step", {
+    goal: session.goal,
+    chapter: session.chapter,
+    currentNode: node,
+    prerequisites: node.prerequisiteIds.map((id) => nodeById(lesson, id)),
+    reason,
+  }, options);
+  const graph = await loadGraph(dir);
+  const { nodes, first, changeReason } = readSplit(split, lesson, node, new Set(graph.propositions.map((item) => item.id)));
+  lesson.nodes = nodes;
+  lesson.planVersion += 1;
+  lesson.changeReason = changeReason;
+  if (requestedReason) session.transcript.push(learner(requestedReason));
+  session.transcript.push(tutor(changeReason));
+  await openPrediction(session, lesson, first, options);
+  accept(session, action);
+  await saveSession(dir, session);
+}
+
+function readSplit(record: Record<string, unknown>, lesson: LessonState, current: DraftNode, graphIds: Set<string>) {
+  try {
+    const changeReason = requireText(record, "changeReason");
+    if (!Array.isArray(record.subNodes) || record.subNodes.length < 1 || record.subNodes.length > 2) {
+      throw new StudyError(503, "计划不成立");
+    }
+    const existingIds = new Set(lesson.nodes.map((node) => node.id));
+    const usedIds = new Set([...existingIds, ...graphIds]);
+    const subNodes: DraftNode[] = [];
+    for (const value of record.subNodes as unknown[]) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new StudyError(503, "计划不成立");
+      const entry = value as Record<string, unknown>;
+      const id = requireText(entry, "id");
+      if (!/^draft-\S+$/.test(id) || usedIds.has(id)) throw new StudyError(503, "计划不成立");
+      usedIds.add(id);
+      const previous = subNodes.at(-1);
+      const allowed = previous ? [previous.id] : current.prerequisiteIds;
+      const supplied = entry.prerequisiteIds;
+      const prerequisites = supplied === undefined ? allowed : readPrerequisiteIds(supplied);
+      if (prerequisites.some((item) => !allowed.includes(item)) || new Set(prerequisites).size !== prerequisites.length) {
+        throw new StudyError(503, "计划不成立");
+      }
+      subNodes.push({
+        id,
+        label: requireText(entry, "label"),
+        text: requireText(entry, "text"),
+        prerequisiteIds: previous ? allowed : prerequisites,
+      });
+    }
+    const first = subNodes[0];
+    const replacement = {
+      ...current,
+      prerequisiteIds: [
+        ...current.prerequisiteIds.filter((id) => !first.prerequisiteIds.includes(id)),
+        subNodes[subNodes.length - 1].id,
+      ],
+    };
+    const nodes = lesson.nodes.flatMap((node) => node.id === current.id ? [...subNodes, replacement] : [node]);
+    validatePlan(nodes, lesson.goalNodeId, graphIds, existingIds);
+    return { nodes, first, changeReason };
+  } catch (error) {
+    if (error instanceof StudyError) throw new StudyError(503, "计划不成立");
+    throw error;
+  }
 }
 
 async function answerPredict(
@@ -395,7 +495,7 @@ async function answerPredict(
   const explained = await askModel(
     "explain-check",
     { goal: session.goal, chapter: session.chapter, label: node.label, claim: node.text, question: lesson.prompt, answer,
-      thinking: action.thinking, confidence: action.confidence },
+      thinking: action.thinking?.trim() || undefined, confidence: readConfidence(action.confidence) },
     options,
   );
   lesson.explanation = requireText(explained, "explanation");
@@ -419,14 +519,17 @@ async function answerCheck(
   if (!current) throw new StudyError(503, "没有当前这一步");
   const node = nodeById(lesson, current);
   const prerequisites = node.prerequisiteIds.map((id) => nodeById(lesson, id));
+  const confidence = readConfidence(action.confidence);
+  const thinking = action.thinking?.trim() || undefined;
   const graded = await askModel(
     "grade-check",
-    { goal: session.goal, prompt: lesson.prompt, answer, thinking: action.thinking,
-      confidence: action.confidence, nodeId: current, label: node.label, claim: node.text, prerequisites },
+    { goal: session.goal, prompt: lesson.prompt, answer, thinking,
+      confidence, nodeId: current, label: node.label, claim: node.text, prerequisites },
     options,
   );
   if (typeof graded.passed !== "boolean") throw new StudyError(503, "模型没有给出有效判定");
   const passed = graded.passed;
+  const calibration = classifyCalibration(passed, confidence);
   const reason = requireText(graded, "reason");
   session.transcript.push(learner(answer));
   if (!passed) {
@@ -439,7 +542,7 @@ async function answerCheck(
       lesson.phase = "repair";
       const prerequisite = nodeById(lesson, missing);
       const repair = await askModel("repair-question", { label: prerequisite.label, claim: prerequisite.text,
-        question: lesson.prompt, answer, reason }, options);
+        question: lesson.prompt, answer, reason, thinking, confidence, calibration }, options);
       lesson.explanation = typeof repair.explanation === "string" ? repair.explanation.trim() : "";
       lesson.prompt = requireText(repair, "prompt");
       lesson.promptId = newId("prompt");
@@ -448,7 +551,9 @@ async function answerCheck(
       await saveSession(dir, session);
       return;
     }
-    const retry = await askModel("retry-check", { label: node.label, claim: node.text, question: lesson.prompt, answer, reason }, options);
+    const retry = await askModel("retry-check", {
+      label: node.label, claim: node.text, question: lesson.prompt, answer, reason, thinking, confidence, calibration,
+    }, options);
     lesson.phase = "check";
     lesson.prompt = requireText(retry, "checkPrompt");
     lesson.promptId = newId("prompt");
@@ -465,15 +570,19 @@ async function answerCheck(
     because: lesson.explanation || reason,
     checkAnswer: answer,
     checkReason: reason,
+    thinking,
+    confidence,
+    calibration,
     written: false,
   });
   if (!lesson.checkedIds.includes(current)) lesson.checkedIds.push(current);
   const blocked = lesson.blockedStepId;
-  lesson.blockedStepId = null;
-  if (blocked && blocked !== current) {
+  const resumed = blocked ? nodeById(lesson, blocked) : undefined;
+  // A split inside a repair can add several checks before the original prerequisite is cleared.
+  if (resumed?.prerequisiteIds.includes(current)) {
+    lesson.blockedStepId = null;
     lesson.currentId = blocked;
     lesson.phase = "check";
-    const resumed = nodeById(lesson, blocked);
     const again = await askModel("recheck-question", { label: resumed.label, claim: resumed.text, repaired: node.text }, options);
     lesson.explanation = requireText(again, "explanation");
     lesson.prompt = requireText(again, "checkPrompt");
@@ -493,14 +602,7 @@ async function answerCheck(
     await saveSession(dir, session);
     return;
   }
-  lesson.currentId = upcoming;
-  lesson.phase = "predict";
-  const next = nodeById(lesson, upcoming);
-  const asked = await askModel("predict-question", { goal: session.goal, label: next.label, claim: next.text }, options);
-  lesson.promptId = newId("prompt");
-  lesson.prompt = requireText(asked, "prompt");
-  lesson.explanation = "";
-  session.transcript.push(tutor(lesson.prompt));
+  await openPrediction(session, lesson, nodeById(lesson, upcoming), options);
   accept(session, action);
   await saveSession(dir, session);
 }
@@ -544,6 +646,9 @@ async function saveClaims(dir: string, session: StudySession, action: StudyActio
         because: record.because,
         checkAnswer: record.checkAnswer,
         checkReason: record.checkReason,
+        thinking: record.thinking,
+        confidence: record.confidence,
+        calibration: record.calibration,
       });
     }
   }
@@ -567,9 +672,11 @@ async function actPractice(
 ): Promise<void> {
   const practice = requirePractice(session);
   if (action.type === "hint") {
-    if (practice.phase !== "problem" || !practice.problem) throw new StudyError(409, "现在不能提示");
-    requirePrompt(action, practice.problem.promptId);
-    practice.problem.hintShown = true;
+    const problem = practice.problem;
+    if (practice.phase !== "problem" || !problem) throw new StudyError(409, "现在不能提示");
+    requirePrompt(action, problem.promptId);
+    await adaptPracticeHint(problem, action, options);
+    problem.hintShown = true;
     accept(session, action);
     await saveSession(dir, session);
     return;
@@ -610,6 +717,23 @@ async function actPractice(
   throw new StudyError(409, "现在不能这么做");
 }
 
+async function adaptPracticeHint(
+  problem: PracticeProblem & { baseHint?: string },
+  action: StudyAction,
+  options: StudyOptions | undefined,
+): Promise<void> {
+  const answer = action.answer?.trim() || "";
+  const thinking = action.thinking?.trim() || "";
+  if (!answer && !thinking) return;
+  const baseHint = problem.baseHint ?? problem.hint;
+  const adapted = await askModel("practice-hint", {
+    prompt: problem.prompt, rubric: problem.rubric, baseHint, answer, thinking,
+  }, options).catch(() => undefined);
+  const hint = typeof adapted?.hint === "string" ? adapted.hint.trim() : "";
+  problem.baseHint = baseHint;
+  problem.hint = hint && !containsSecret(hint, [problem.solution]) ? hint : baseHint;
+}
+
 async function settlePractice(
   dir: string,
   session: StudySession,
@@ -621,6 +745,8 @@ async function settlePractice(
   const problem = practice.problem;
   if (!problem) throw new StudyError(503, "题目丢了");
   const assisted = problem.hintShown;
+  const thinking = action.thinking?.trim() || undefined;
+  const confidence = readConfidence(action.confidence);
   let passed = false;
   let feedback = "";
   let reason = "";
@@ -631,7 +757,7 @@ async function settlePractice(
   } else {
     const graded = await askModel(
       "grade-practice",
-      { prompt: problem.prompt, solution: problem.solution, rubric: problem.rubric, answer },
+      { prompt: problem.prompt, solution: problem.solution, rubric: problem.rubric, answer, thinking, confidence },
       options,
     );
     if (typeof graded.passed !== "boolean") throw new StudyError(503, "模型没有给出有效判定");
@@ -639,6 +765,7 @@ async function settlePractice(
     feedback = requireText(graded, "feedback");
     reason = requireText(graded, "reason");
   }
+  const calibration = classifyCalibration(passed, confidence);
   const result: PracticeResultBody = {
     promptId: problem.promptId,
     prompt: problem.prompt,
@@ -648,6 +775,9 @@ async function settlePractice(
     feedback,
     solution: problem.solution,
     propositionId: problem.propositionId,
+    thinking,
+    confidence,
+    calibration,
     sources: problem.sources,
   };
   const batch = oneBatch(session.id, [
@@ -659,6 +789,9 @@ async function settlePractice(
       passed,
       assisted,
       reason,
+      thinking,
+      confidence,
+      calibration,
     },
   ]);
   session.pending = {
@@ -864,6 +997,9 @@ function projectPractice(
     feedback: result.feedback,
     solution: result.solution,
     propositionId: result.propositionId,
+    ...(result.thinking ? { thinking: result.thinking } : {}),
+    ...(result.confidence ? { confidence: result.confidence } : {}),
+    ...(result.calibration ? { calibration: result.calibration } : {}),
     sources: result.sources,
   };
 }
@@ -879,6 +1015,7 @@ async function projectLesson(
     kind: lesson.phase,
     goal: session.goal,
     transcript: session.transcript,
+    ...(lesson.priorContext?.length ? { priorContext: lesson.priorContext } : {}),
     ...(session.chapter && session.origin ? { readingOrigin: { ...session.origin, chapterTitle: session.chapter.title } } : {}),
   };
   if (lesson.phase !== "probe") view.plan = planView(lesson);
@@ -928,6 +1065,7 @@ function planView(lesson: LessonState): PlanView {
       label: node.label,
       prerequisiteIds: [...node.prerequisiteIds],
       state: nodeState(lesson, node.id),
+      ...(lesson.reusedIds?.includes(node.id) ? { reused: true } : {}),
     })),
   };
 }
@@ -996,18 +1134,21 @@ function blankLesson(prompt: string): LessonState {
 
 function readPlan(
   record: Record<string, unknown>,
-  graph: { propositions: Proposition[] },
+  graph: Graph,
+  allowedExistingIds: Set<string>,
   targetId: string | undefined,
   goal: string,
   previousNodes: DraftNode[] = [],
-): { changeReason: string; goalNodeId: string; nodes: DraftNode[] } {
+): NonNullable<LessonState["proposed"]> {
   const changeReason = requireText(record, "changeReason");
   const goalNodeId = requireText(record, "goalNodeId");
   if (!Array.isArray(record.nodes) || record.nodes.length === 0) throw new StudyError(503, "计划不成立");
+  const graphIds = new Set(graph.propositions.map((item) => item.id));
+  if (graphIds.has(goalNodeId) && !allowedExistingIds.has(goalNodeId)) throw new StudyError(503, "计划带进了无关命题");
   const fallbackTexts = new Map<string, string>();
   if (!targetId) fallbackTexts.set(goalNodeId, goal);
   for (const node of previousNodes) fallbackTexts.set(node.id, node.text);
-  const nodes = record.nodes.map((item) => readNode(item, graph.propositions, targetId, fallbackTexts));
+  const nodes = record.nodes.map((item) => readNode(item, graph.propositions, fallbackTexts));
   if (targetId && !nodes.some((node) => node.id === targetId)) {
     const target = graph.propositions.find((item) => item.id === targetId);
     if (!target) throw new StudyError(404, "没有这条命题");
@@ -1026,37 +1167,42 @@ function readPlan(
       goal.prerequisiteIds = [...goal.prerequisiteIds, previous.id];
     }
   }
-  validatePlan(nodes, resolvedGoal, new Set(graph.propositions.map((item) => item.id)), targetId);
+  validatePlan(nodes, resolvedGoal, graphIds, allowedExistingIds);
   return { changeReason, goalNodeId: resolvedGoal, nodes };
 }
 
-function readNode(value: unknown, propositions: Proposition[], targetId: string | undefined, fallbackTexts: Map<string, string>): DraftNode {
+function readNode(value: unknown, propositions: Proposition[], fallbackTexts: Map<string, string>): DraftNode {
   if (typeof value !== "object" || value === null) throw new StudyError(503, "计划不成立");
   const record = value as Record<string, unknown>;
   const id = requireText(record, "id");
   const label = requireText(record, "label");
-  if (!Array.isArray(record.prerequisiteIds)) throw new StudyError(503, "计划不成立");
-  const prerequisiteIds = record.prerequisiteIds.map((item) => {
-    if (typeof item !== "string" || item.trim() === "") throw new StudyError(503, "计划不成立");
-    return item.trim();
-  });
   const existing = propositions.find((item) => item.id === id);
-  if (existing && id !== targetId) throw new StudyError(503, "计划带进了无关命题");
   return {
     id,
     label,
     text: existing?.text ?? ((typeof record.text === "string" && record.text.trim()) || fallbackTexts.get(id) || label),
-    prerequisiteIds,
+    prerequisiteIds: readPrerequisiteIds(record.prerequisiteIds),
   };
 }
 
-function validatePlan(nodes: DraftNode[], goalNodeId: string, graphIds: Set<string>, targetId: string | undefined): void {
+function readPrerequisiteIds(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new StudyError(503, "计划不成立");
+  return value.map((item) => {
+    if (typeof item !== "string" || item.trim() === "") throw new StudyError(503, "计划不成立");
+    return item.trim();
+  });
+}
+
+function validatePlan(nodes: DraftNode[], goalNodeId: string, graphIds: Set<string>, allowedExistingIds: Set<string>): void {
   if (!nodes.some((node) => node.id === goalNodeId)) throw new StudyError(503, "计划没有目标");
   const ids = new Set(nodes.map((node) => node.id));
   if (ids.size !== nodes.length) throw new StudyError(503, "计划有重复节点");
   for (const node of nodes) {
-    if (graphIds.has(node.id) && node.id !== targetId) throw new StudyError(503, "计划带进了无关命题");
+    if (graphIds.has(node.id) && !allowedExistingIds.has(node.id)) throw new StudyError(503, "计划带进了无关命题");
     for (const prerequisiteId of node.prerequisiteIds) {
+      if (graphIds.has(prerequisiteId) && !allowedExistingIds.has(prerequisiteId)) {
+        throw new StudyError(503, "计划带进了无关命题");
+      }
       if (!ids.has(prerequisiteId)) throw new StudyError(503, "计划的前置不在图里");
     }
   }
@@ -1094,6 +1240,33 @@ function validatePlan(nodes: DraftNode[], goalNodeId: string, graphIds: Set<stri
   }
 }
 
+function priorForLesson(graph: Graph, session: StudySession) {
+  return retrievePriorContext(graph, {
+    goal: session.goal,
+    targetId: session.targetId,
+    chapterTitle: session.chapter?.title,
+    chapterExcerpt: session.chapter?.excerpt,
+  });
+}
+
+function installPlan(
+  lesson: LessonState,
+  draft: NonNullable<LessonState["proposed"]>,
+  reusedStableIds: string[],
+  targetId: string | undefined,
+): void {
+  lesson.nodes = draft.nodes;
+  lesson.goalNodeId = draft.goalNodeId;
+  lesson.changeReason = draft.changeReason;
+  lesson.planVersion += 1;
+  const nodeIds = new Set(draft.nodes.map((node) => node.id));
+  const reused = new Set([...(lesson.reusedIds ?? []), ...reusedStableIds]);
+  const reusedIds = [...reused].filter((id) => id !== targetId && nodeIds.has(id));
+  lesson.reusedIds = reusedIds.length ? reusedIds : undefined;
+  lesson.heldIds = lesson.heldIds.filter((id) => nodeIds.has(id));
+  for (const id of reusedIds) addHeld(lesson, id);
+}
+
 function nextTeachId(lesson: LessonState): string | null {
   if (!lesson.goalNodeId) return null;
   const done = new Set([...lesson.heldIds, ...lesson.checkedIds]);
@@ -1101,7 +1274,8 @@ function nextTeachId(lesson: LessonState): string | null {
     if (node.id === lesson.goalNodeId || done.has(node.id)) continue;
     if (node.prerequisiteIds.every((id) => done.has(id))) return node.id;
   }
-  if (!lesson.checkedIds.includes(lesson.goalNodeId)) return lesson.goalNodeId;
+  const reusedGoal = lesson.reusedIds?.includes(lesson.goalNodeId) && lesson.heldIds.includes(lesson.goalNodeId);
+  if (!reusedGoal && !lesson.checkedIds.includes(lesson.goalNodeId)) return lesson.goalNodeId;
   return null;
 }
 
