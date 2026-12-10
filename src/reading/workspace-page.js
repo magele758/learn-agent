@@ -560,9 +560,10 @@ async function showDesk() {
   let revision = 0;
   async function refresh() {
     const request = ++revision;
-    const [sessions, topics, library, clips] = await Promise.allSettled(
-      ["sessions","topics","library","clips"].map(key => readData("/api/learn/" + key))
-    );
+    const [[sessions, topics, library, clips], queue] = await Promise.all([
+      Promise.allSettled(["sessions","topics","library","clips"].map(key => readData("/api/learn/" + key))),
+      readReviewQueue()
+    ]);
     if (!body.isConnected || request !== revision) return;
     if (sessions.status === "rejected" && topics.status === "rejected" && library.status === "rejected") {
       loadFailure(body, refresh);
@@ -605,7 +606,10 @@ async function showDesk() {
     const lower = element("div", "desk-lower");
     if (library.status === "fulfilled") lower.append(deskMaterials(docs, topic));
     if (clips.status === "fulfilled") lower.append(deskClipping(clips.value.clips[0]));
-    body.replaceChildren(spread, lower);
+    body.replaceChildren(spread);
+    const review = reviewStrip(queue);
+    if (review) body.append(review);
+    body.append(lower);
     if ([sessions, topics, library, clips].some(result => result.status === "rejected")) {
       const notice = element("div", "desk-load-note", "部分内容未能读取。");
       notice.append(button("重新加载", refresh, true));
@@ -754,6 +758,60 @@ async function startSession(body) {
   void refreshRailSessions();
 }
 
+function reviewBadgeLabel(item) {
+  if (item.priority === "urgent-repair") return item.calibration === "overconfident" ? "高把握答错" : "待纠偏重练";
+  if (item.priority === "assisted-retest") return item.calibration === "fragile" ? "低把握待巩固" : "借助提示待复测";
+  if (item.priority === "due-review") return "间隔到期";
+  if (item.priority === "fresh-check") return item.isDue ? "已学待验" : "未练习";
+  return "暂未到期";
+}
+async function readReviewQueue() {
+  try {
+    var queue = await readData("/api/learn/review-queue");
+    if (queue && Array.isArray(queue.items)) return queue;
+  } catch {}
+  return { dueCount: 0, urgentCount: 0, items: [] };
+}
+function dueReviewItems(queue) {
+  return queue.items.filter(function (item) {
+    return item.isDue;
+  });
+}
+function reviewBadge(item) {
+  var node = element("span", "review-badge " + item.priority, reviewBadgeLabel(item));
+  if (item.reason) node.title = item.reason;
+  return node;
+}
+function reviewStart(label, queue) {
+  var ids = dueReviewItems(queue)
+    .slice(0, 5)
+    .map(function (item) {
+      return item.propositionId;
+    });
+  var start = button(label, function () {
+    startPractice(ids);
+  });
+  start.classList.add("review-start");
+  return start;
+}
+function reviewStrip(queue) {
+  var due = dueReviewItems(queue);
+  if (!due.length) return null;
+  var strip = element("section", "desk-review");
+  strip.setAttribute("aria-label", "今日待复练");
+  var head = element("div", "desk-review-head");
+  head.append(h("h2", "今日待复练（" + queue.dueCount + " 条）"), reviewStart("开始今日复练", queue));
+  var list = element("ul", "desk-review-list");
+  due.slice(0, 3).forEach(function (item) {
+    var row = h("li");
+    row.append(element("span", "desk-review-text", item.text), reviewBadge(item));
+    list.append(row);
+  });
+  var note = element("p", "form-status review-feedback");
+  note.setAttribute("role", "status");
+  strip.append(head, list, note);
+  return strip;
+}
 function documentReaderUrl(id, page) {
   if (typeof id === "string" && id.startsWith("clip-")) return clipReaderUrl(id);
   var params = new URLSearchParams({ doc: id });
@@ -1557,9 +1615,12 @@ async function showKnowledge(practice, initialId) {
   desk.append(host);
   async function load() {
     try {
-      var graph = await readData("/api/learn/graph");
+      var [graph, queue] = await Promise.all([
+        readData("/api/learn/graph"),
+        practice ? readReviewQueue() : Promise.resolve(null),
+      ]);
       if (!host.isConnected) return;
-      if (practice) renderGraphWorkspace(host, graph, true, initialId);
+      if (practice) renderGraphWorkspace(host, graph, true, initialId, queue);
       else await renderKnowledgeCanvas(host, graph, initialId);
     } catch {
       loadFailure(host, load);
@@ -1567,8 +1628,13 @@ async function showKnowledge(practice, initialId) {
   }
   await load();
 }
-function renderGraphWorkspace(host, graph, practice, initialId) {
+function renderGraphWorkspace(host, graph, practice, initialId, queue) {
   host.replaceChildren();
+  var reviewById = new Map(
+    ((queue && queue.items) || []).map(function (item) {
+      return [item.propositionId, item];
+    }),
+  );
   var rows = graph.propositions,
     active = rows.find(function (row) {
       return row.id === initialId;
@@ -1608,6 +1674,14 @@ function renderGraphWorkspace(host, graph, practice, initialId) {
   index.append(listTitle, list);
   var detail = element("div", "inspector");
   split.append(index, detail);
+  if (practice && queue && dueReviewItems(queue).length) {
+    var banner = element("div", "review-banner");
+    banner.append(
+      element("p", "review-banner-text", "推荐优先复练 · " + queue.dueCount + " 条命题已到复练时间"),
+      reviewStart("一键开始复练", queue),
+    );
+    host.append(banner);
+  }
   host.append(controls, split);
   if (practice) {
     var note = appendNote();
@@ -1676,7 +1750,10 @@ function renderGraphWorkspace(host, graph, practice, initialId) {
           else selected.delete(row.id);
           updatePractice();
         };
-        label.append(box, h("span", row.text), graphStatus(row));
+        label.append(box, h("span", row.text));
+        var due = reviewById.get(row.id);
+        if (due && due.priority !== "stable") label.append(reviewBadge(due));
+        label.append(graphStatus(row));
         list.append(label);
       } else {
         var select = button(

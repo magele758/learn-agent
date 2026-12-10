@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { addAnnotation } from "./annotations.ts";
 import { importPdf, loadDocument } from "./import-pdf.ts";
+import { loadGraph, saveGraph } from "../graph/store.ts";
 import { promoteAnnotation } from "./promote.ts";
 import { startReader, type ReaderServer } from "./server.ts";
 
@@ -89,6 +90,9 @@ async function complete(prompt: string): Promise<string> {
     });
   }
   if (task === "grade-practice") {
+    if (payload.answer === "随便猜的答案") {
+      return JSON.stringify({ passed: false, feedback: "历史 K 和 V 向量不会在后续解码时改变。", reason: "misconception" });
+    }
     return JSON.stringify({ passed: true, feedback: "这就是约定的安排。", reason: "matched the fixed solution" });
   }
   throw new Error(`unexpected task ${task}`);
@@ -153,6 +157,69 @@ async function main(): Promise<void> {
     for (const secret of secrets) {
       check(hidden.every((body) => !body.includes(secret)), `practice leaked ${secret}`);
     }
+    const queue = await fetch(`${reader.url}api/learn/review-queue`);
+    const queueBody = (await queue.json()) as Record<string, unknown>;
+    check(queue.status === 200, `review-queue status=${String(queue.status)}`);
+    check(
+      typeof queueBody.generatedAt === "string" && typeof queueBody.dueCount === "number" &&
+        typeof queueBody.urgentCount === "number" && Array.isArray(queueBody.items),
+      "review-queue shape is wrong",
+    );
+    const split = await fetch(`${reader.url}api/learn/sessions/${encodeURIComponent(String(hint.payload.id))}/actions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "req-split-step", revision: hint.payload.revision, type: "split-step", promptId: hint.payload.promptId }),
+    });
+    check(split.status === 409, `split-step outside lesson status=${String(split.status)}`);
+    const learnJs = await (await fetch(`${reader.url}learn.js`)).text();
+    for (const text of ["拆细这一步", "split-step", "写下思考过程与把握度（可选）", "记录思路与把握度（可选）", "图谱已掌握", "已复用的图谱前置", "高把握答错 · 优先纠偏", "低把握通过 · 建议隔日再巩固"]) {
+      check(learnJs.includes(text), `learn.js is missing ${text}`);
+    }
+    check(!/innerHTML/.test(learnJs), "learn.js writes innerHTML");
+
+    // End-to-end check across Shard 1 + Shard 2 + Shard 3:
+    // 1. Cross-session live prior-context retrieval surfaces matching stable graph proposition (and excludes unrelated).
+    const liveGraph = await loadGraph(dir);
+    liveGraph.propositions.push(
+      { id: "prop-kv-stable", text: "注意力机制里历史 token 的 K 和 V 向量在解码后续词时不变。", status: "stable", evidence: ["独立答对"] },
+      { id: "prop-ocean-unrelated", text: "海洋温跃层标志着明显的垂向温度梯度。", status: "stable", evidence: ["独立答对"] },
+    );
+    await saveGraph(dir, liveGraph);
+    const kvLesson = await postJson(reader.url, "api/learn/sessions", {
+      mode: "lesson",
+      goal: "为什么解码下一个词时可以复用 KV 向量缓存",
+    });
+    const kvPrior = kvLesson.payload.priorContext as Array<{ id: string }> | undefined;
+    check(
+      kvLesson.status === 201 && Array.isArray(kvPrior) &&
+        kvPrior.some((item) => item.id === "prop-kv-stable") &&
+        !kvPrior.some((item) => item.id === "prop-ocean-unrelated"),
+      `live priorContext mismatch: ${JSON.stringify(kvPrior)}`,
+    );
+    // 2. Failing practice with high confidence updates /api/learn/review-queue as urgent-repair / overconfident.
+    const urgentPractice = await postJson(reader.url, "api/learn/sessions", {
+      mode: "practice",
+      propositionIds: ["prop-kv-stable"],
+    });
+    const missed = await act(reader.url, urgentPractice.payload, {
+      type: "answer",
+      promptId: urgentPractice.payload.promptId,
+      answer: "随便猜的答案",
+      thinking: "我觉得每次都要重算全部历史矩阵",
+      confidence: "high",
+    });
+    check(missed.payload.calibration === "overconfident", `overconfident practice calibration=${String(missed.payload.calibration)}`);
+    const afterQueue = (await (await fetch(`${reader.url}api/learn/review-queue`)).json()) as {
+      dueCount: number;
+      urgentCount: number;
+      items: Array<{ propositionId: string; priority: string; calibration?: string }>;
+    };
+    const kvDue = afterQueue.items.find((item) => item.propositionId === "prop-kv-stable");
+    check(
+      afterQueue.dueCount >= 1 && afterQueue.urgentCount >= 1 &&
+        kvDue?.priority === "urgent-repair" && kvDue.calibration === "overconfident",
+      `review-queue did not prioritize overconfident miss: ${JSON.stringify(kvDue)}`,
+    );
     const locked = await fetch(
       `${reader.url}learn/source?session=${encodeURIComponent(String(practice.payload.id))}&problem=${encodeURIComponent(String(practice.payload.promptId))}&annotation=${encodeURIComponent(alpha.id)}`,
       { redirect: "manual" },

@@ -171,21 +171,28 @@ function renderLesson(view, input) {
     composer.className = "composer";
     var answer = appendField(composer, "answer", "我的回答", 3, input.answer);
     answer.placeholder = "写下你的想法…";
-    var thinking, confidence;
-    if (view.kind === "probe") {
-      var reasoning = h("details");
-      reasoning.className = "study-disclosure";
-      reasoning.open = Boolean(input.thinking || input.confidence);
-      reasoning.append(h("summary", "补充理由和把握程度（可选）"));
-      thinking = appendField(reasoning, "thinking", "我是怎么想的", 2, input.thinking);
-      confidence = renderConfidence(input.confidence);
-      reasoning.append(confidence);
-      composer.append(reasoning);
-    }
+    var reasoning = renderReasoning(
+      view.kind === "probe" ? "补充理由和把握程度（可选）" : "写下思考过程与把握度（可选）",
+      input,
+      view.kind !== "probe",
+    );
+    var thinking = reasoning.thinking;
+    var confidence = reasoning.confidence;
+    composer.append(reasoning.node);
     var submitLabel = { probe: "提交回答", predict: "提交预测", check: "提交回答", repair: "提交回答" }[view.kind];
     actions.append(submitButton(submitLabel, function () {
-      sendAnswer(view, answer.value, thinking?.value, confidence?.querySelector(":checked")?.value);
+      sendAnswer(view, answer.value, thinking.value, confidence.querySelector(":checked")?.value);
     }));
+    if (view.kind !== "probe") {
+      var split = button("拆细这一步", function () {
+        var req = { type: "split-step", promptId: view.promptId };
+        var detail = (thinking.value || "").trim() || (answer.value || "").trim();
+        if (detail) req.text = detail;
+        sendAction(view, req);
+      }, true);
+      split.className = "quiet split-step";
+      actions.append(split);
+    }
     composer.append(actions);
     current.append(composer);
     main.append(current);
@@ -213,6 +220,7 @@ function renderLesson(view, input) {
     );
   }
   side.append(context);
+  if (view.priorContext && view.priorContext.length) side.append(renderPriorContext(view.priorContext));
   if (plan && view.kind !== "plan" && view.kind !== "lesson-end") side.append(renderPlan(plan, view));
   side.append(linkButton("回到学习工作台", "/learn", true));
   return focus;
@@ -254,6 +262,17 @@ function displayTurn(turn, plan, question) {
   return focusable(entry);
 }
 
+function renderReasoning(summary, input, compact) {
+  var box = h("details");
+  box.className = "study-disclosure" + (compact ? " compact" : "");
+  box.open = Boolean(input.thinking || input.confidence);
+  box.append(h("summary", summary));
+  var thinking = appendField(box, "thinking", "我是怎么想的", 2, input.thinking);
+  var confidence = renderConfidence(input.confidence);
+  box.append(confidence);
+  return { node: box, thinking: thinking, confidence: confidence };
+}
+
 function renderConfidence(selected) {
   var group = h("fieldset");
   group.className = "confidence";
@@ -288,11 +307,22 @@ function renderProblem(view, input) {
   }
   var field = appendField(card, "answer", "我的思路", 4, input.answer);
   field.placeholder = "写下解题过程或判断依据…";
+  var reasoning = renderReasoning("记录思路与把握度（可选）", input, true);
+  card.append(reasoning.node);
   var actions = h("div");
   actions.className = "actions study-actions";
-  actions.append(submitButton("提交回答", function () { sendAnswer(view, field.value); }));
-  if (!view.hint) actions.append(button("给我提示", function () { sendAction(view, { type: "hint", promptId: view.promptId }); }, true));
-  actions.append(button("我想不起来", function () { sendAnswer(view, "我想不起来"); }, true));
+  actions.append(submitButton("提交回答", function () {
+    sendAnswer(view, field.value, reasoning.thinking.value, reasoning.confidence.querySelector(":checked")?.value);
+  }));
+  if (!view.hint) {
+    actions.append(button("给我提示", function () {
+      var request = { type: "hint", promptId: view.promptId };
+      if (field.value.trim()) request.answer = field.value;
+      if (reasoning.thinking.value.trim()) request.thinking = reasoning.thinking.value;
+      sendAction(view, request);
+    }, true));
+  }
+  actions.append(button("我想不起来", function () { sendAnswer(view, "我想不起来", reasoning.thinking.value); }, true));
   card.append(actions);
   desk.append(card);
   card.append(appendNote());
@@ -312,7 +342,10 @@ function renderPracticeResult(view) {
   layout.side.setAttribute("aria-label", "本题记录");
   var result = studyCard("practice-result");
   var heading = h("h2", "这次的反馈");
-  result.append(heading, renderMarkdownBlock(view.feedback, { compact: true }).node);
+  result.append(heading);
+  var calibration = renderCalibration(view.calibration);
+  if (calibration) result.append(calibration);
+  result.append(renderMarkdownBlock(view.feedback, { compact: true }).node);
   var solution = h("div");
   solution.className = "step-explanation";
   solution.append(h("h3", "参考解法"), renderMarkdownBlock(view.solution, { compact: true }).node);
@@ -331,6 +364,38 @@ function renderPracticeResult(view) {
   recap.append(h("h2", "题目回顾"), h("p", view.prompt), h("h3", "我的回答"), h("p", view.answer));
   layout.side.append(recap, linkButton("回到学习工作台", "/learn", true));
   return focusable(heading);
+}
+
+function renderCalibration(tag) {
+  if (tag === "overconfident") {
+    var alert = h("p", "高把握答错 · 优先纠偏");
+    alert.className = "calibration-callout overconfident";
+    alert.setAttribute("role", "note");
+    return alert;
+  }
+  if (tag === "fragile") {
+    var tip = h("p", "低把握通过 · 建议隔日再巩固");
+    tip.className = "calibration-callout fragile";
+    tip.setAttribute("role", "note");
+    return tip;
+  }
+  return null;
+}
+
+function renderPriorContext(items) {
+  var box = h("details");
+  box.className = "study-card prior-context";
+  box.append(h("summary", "已复用的图谱前置（" + items.length + "）"));
+  var list = h("ul");
+  for (var item of items) {
+    var row = h("li");
+    var status = h("span", statusNames[item.status] || "待验证");
+    status.className = "prior-status " + item.status;
+    row.append(h("span", item.text), status);
+    list.append(row);
+  }
+  box.append(list);
+  return box;
 }
 
 function renderPracticeEnd(view) {
@@ -392,6 +457,12 @@ function renderPlan(plan, view) {
     var state = h("span", planStates[node.state]);
     state.className = "route-state";
     mark.append(name, state);
+    if (node.reused) {
+      var reused = h("span", "图谱已掌握");
+      reused.className = "route-reused";
+      reused.title = "来自之前学习保存的图谱，不是本课检验";
+      mark.append(reused);
+    }
     if (!numbersOnly && node.prerequisiteIds.length) {
       var labels = node.prerequisiteIds.filter(function (id) { return nodes.has(id); })
         .map(function (id) { return nodes.get(id).label; });
@@ -504,9 +575,9 @@ async function post(path, body) {
   fields.forEach(function (field) { field.readOnly = true; });
   var pending = {
     answer: "正在阅读你的回答…", hint: "正在打开提示…", revise: "正在调整学习路线…",
-    "save-claims": "正在保存本课知识…", next: "正在准备下一步…", abandon: "正在结束本轮练习…",
+    "split-step": "正在拆细这一步…", "save-claims": "正在保存本课知识…", next: "正在准备下一步…", abandon: "正在结束本轮练习…",
   }[body.type] || (body.mode === "practice" ? "正在准备练习题…" : "正在准备课堂…");
-  var note = document.getElementById("feedback") || appendNote();
+  var note = activeFeedbackNode();
   note.textContent = pending;
   note.dataset.pending = "true";
   desk.setAttribute("aria-busy", "true");
@@ -539,8 +610,17 @@ function appendNote() {
   return note;
 }
 
+function activeFeedbackNode() {
+  var primary = document.getElementById("feedback");
+  if (primary && !primary.closest("[hidden]")) return primary;
+  var visible = Array.from(desk.querySelectorAll(".review-feedback, .note")).find(function (el) {
+    return !el.closest("[hidden]");
+  });
+  return visible || primary || appendNote();
+}
+
 function showNote(text) {
-  var note = document.getElementById("feedback") || appendNote();
+  var note = activeFeedbackNode();
   note.textContent = text;
 }
 

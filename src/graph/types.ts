@@ -1,4 +1,6 @@
 export type PropositionStatus = "unknown" | "learning" | "stable";
+export type ConfidenceLevel = "low" | "medium" | "high";
+export type CalibrationTag = "calibrated" | "overconfident" | "fragile";
 
 export interface PropositionSource {
   chapterTitle?: string;
@@ -40,6 +42,8 @@ export interface ReasoningStep {
   source: "teach" | "practice";
   /** Canonical prerequisite ids. An empty array means the step stated none. */
   prerequisiteIds?: string[];
+  thinking?: string;
+  confidence?: ConfidenceLevel;
 }
 
 export interface PracticeResult {
@@ -51,6 +55,10 @@ export interface PracticeResult {
   assisted?: boolean;
   reason?: string;
   sessionId?: string;
+  practicedAt?: string;
+  thinking?: string;
+  confidence?: ConfidenceLevel;
+  calibration?: CalibrationTag;
 }
 
 /** Idempotency receipt for one commitStudyBatch id. */

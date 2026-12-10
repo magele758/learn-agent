@@ -21,6 +21,7 @@ import { CLIP_ID_PATTERN, clipPlainText, listClips, loadClip, saveClip } from ".
 import { ensureClipLinks, listClipLinks, reviewClipLink } from "./clip-links.ts";
 import { attachDocumentToLearningTopic, createLearningTopic, listLearningTopics } from "./learning-topics.ts";
 import { listDiscoveries, generateDiscovery, confirmDiscovery } from "./discoveries.ts";
+import { buildReviewQueue } from "../graph/review-schedule.ts";
 import { loadGraph } from "../graph/store.ts";
 import { isExampleProposition } from "../graph/types.ts";
 import { actStudy, listStudy, readStudy, startStudy } from "../session/lesson.ts";
@@ -905,6 +906,10 @@ async function routeLearn(
       return true;
     }
   }
+  if (req.method === "GET" && pathname === "/api/learn/review-queue") {
+    sendJson(res, 200, buildReviewQueue(await loadGraph(options.dir)));
+    return true;
+  }
   if (req.method === "GET" && pathname === "/api/learn/sessions") {
     sendJson(res, 200, await listStudy(options.dir));
     return true;
@@ -1162,6 +1167,7 @@ function parseStudyAction(body: Record<string, unknown>): StudyAction {
     type !== "hint" &&
     type !== "continue" &&
     type !== "revise" &&
+    type !== "split-step" &&
     type !== "save-claims" &&
     type !== "next" &&
     type !== "abandon"

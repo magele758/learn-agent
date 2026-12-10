@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { updateGraph } from "./store.ts";
-import type { Graph, Proposition, PropositionStatus } from "./types.ts";
+import type { CalibrationTag, ConfidenceLevel, Graph, Proposition, PropositionStatus } from "./types.ts";
 
 export interface ClaimOperation {
   kind: "claim";
@@ -26,6 +26,9 @@ export interface CheckedStepOperation {
   because: string;
   checkAnswer: string;
   checkReason: string;
+  thinking?: string;
+  confidence?: ConfidenceLevel;
+  calibration?: CalibrationTag;
 }
 
 export interface PracticeOperation {
@@ -36,6 +39,9 @@ export interface PracticeOperation {
   passed: boolean;
   assisted: boolean;
   reason: string;
+  thinking?: string;
+  confidence?: ConfidenceLevel;
+  calibration?: CalibrationTag;
 }
 
 export type StudyOperation = ClaimOperation | ProbeOperation | CheckedStepOperation | PracticeOperation;
@@ -48,8 +54,29 @@ export interface StudyBatch {
 
 const CLAIM_KEYS = ["kind", "id", "text"];
 const PROBE_KEYS = ["kind", "propositionId", "question", "answer", "thinking", "confidence", "verdict", "reason"];
-const STEP_KEYS = ["kind", "propositionId", "prerequisiteIds", "because", "checkAnswer", "checkReason"];
-const PRACTICE_KEYS = ["kind", "propositionId", "prompt", "answer", "passed", "assisted", "reason"];
+const STEP_KEYS = [
+  "kind",
+  "propositionId",
+  "prerequisiteIds",
+  "because",
+  "checkAnswer",
+  "checkReason",
+  "thinking",
+  "confidence",
+  "calibration",
+];
+const PRACTICE_KEYS = [
+  "kind",
+  "propositionId",
+  "prompt",
+  "answer",
+  "passed",
+  "assisted",
+  "reason",
+  "thinking",
+  "confidence",
+  "calibration",
+];
 
 function asRecord(value: unknown, label: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -148,6 +175,29 @@ function normalizeProbe(record: Record<string, unknown>): ProbeOperation {
   return probe;
 }
 
+function normalizeOptionalMeta(
+  record: Record<string, unknown>,
+): { thinking?: string; confidence?: ConfidenceLevel; calibration?: CalibrationTag } {
+  const out: { thinking?: string; confidence?: ConfidenceLevel; calibration?: CalibrationTag } = {};
+  if (record.confidence !== undefined) {
+    if (record.confidence !== "low" && record.confidence !== "medium" && record.confidence !== "high") {
+      throw new Error("confidence is invalid");
+    }
+    out.confidence = record.confidence;
+  }
+  if (record.thinking !== undefined) {
+    if (typeof record.thinking !== "string") throw new Error("thinking is invalid");
+    out.thinking = record.thinking;
+  }
+  if (record.calibration !== undefined) {
+    if (record.calibration !== "calibrated" && record.calibration !== "overconfident" && record.calibration !== "fragile") {
+      throw new Error("calibration is invalid");
+    }
+    out.calibration = record.calibration;
+  }
+  return out;
+}
+
 function normalizeStep(record: Record<string, unknown>): CheckedStepOperation {
   assertKeys(record, STEP_KEYS);
   if (!Array.isArray(record.prerequisiteIds)) throw new Error("prerequisiteIds are invalid");
@@ -158,6 +208,7 @@ function normalizeStep(record: Record<string, unknown>): CheckedStepOperation {
     because: requireString(record.because, "because"),
     checkAnswer: requireString(record.checkAnswer, "checkAnswer"),
     checkReason: requireString(record.checkReason, "checkReason"),
+    ...normalizeOptionalMeta(record),
   };
 }
 
@@ -171,6 +222,7 @@ function normalizePractice(record: Record<string, unknown>): PracticeOperation {
     passed: requireBoolean(record.passed, "passed"),
     assisted: requireBoolean(record.assisted, "assisted"),
     reason: requireString(record.reason, "reason"),
+    ...normalizeOptionalMeta(record),
   };
 }
 
@@ -280,9 +332,12 @@ function applyCheckedStep(graph: Graph, op: CheckedStepOperation, aliases: Recor
     because: op.because,
     source: "teach",
     prerequisiteIds,
+    ...(op.thinking?.trim() ? { thinking: op.thinking.trim() } : {}),
+    ...(op.confidence ? { confidence: op.confidence } : {}),
   });
   if (item.status === "unknown") item.status = "learning";
-  item.evidence.push(`check passed: ${op.checkAnswer} (${op.checkReason})`);
+  const calNote = op.calibration === "fragile" ? " [fragile]" : "";
+  item.evidence.push(`check passed${calNote}: ${op.checkAnswer} (${op.checkReason})`);
 }
 
 function applyPractice(graph: Graph, op: PracticeOperation, aliases: Record<string, string>, sessionId: string): void {
@@ -297,10 +352,15 @@ function applyPractice(graph: Graph, op: PracticeOperation, aliases: Record<stri
     assisted: op.assisted,
     reason: op.reason,
     sessionId,
+    practicedAt: new Date().toISOString(),
+    ...(op.thinking?.trim() ? { thinking: op.thinking.trim() } : {}),
+    ...(op.confidence ? { confidence: op.confidence } : {}),
+    ...(op.calibration ? { calibration: op.calibration } : {}),
   });
   item.status = practiceStatus(item.status, op.passed, op.assisted);
   const outcome = op.passed ? "passed" : "missed";
-  item.evidence.push(`practice ${outcome}: ${op.prompt}; ${op.reason}`);
+  const calNote = op.calibration && op.calibration !== "calibrated" ? ` [${op.calibration}]` : "";
+  item.evidence.push(`practice ${outcome}${calNote}: ${op.prompt}; ${op.reason}`);
 }
 
 function practiceStatus(status: PropositionStatus, passed: boolean, assisted: boolean): PropositionStatus {
