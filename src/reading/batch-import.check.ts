@@ -1071,12 +1071,12 @@ async function testImportBatchItems(root: string): Promise<void> {
     undefined,
     {
       fetchPdfBytes: async () => {
-        throw new Error("ENOENT: no such file or directory, open '/home/shinemo/secret/internal.pdf'");
+        throw new Error("ENOENT: no such file or directory, open '/home/example/secret/internal.pdf'");
       },
     },
   );
   assert.equal(sanitizedRes.failedCount, 1);
-  assert.ok(!sanitizedRes.results[0].error?.includes("/home/shinemo"));
+  assert.ok(!sanitizedRes.results[0].error?.includes("/home/example"));
 
   // 4) Concurrent batch imports into same topic & stage preserve all docs in stage
   const concTopic = await createLearningTopic(dir, { title: "Concurrent Stage Topic" });
