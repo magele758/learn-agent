@@ -1,13 +1,16 @@
+import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { clipPlainText, loadClip } from "../reading/clips.ts";
 import { loadDocument } from "../reading/import-pdf.ts";
+import { attachSessionToLearningTopic, listLearningTopics, type LearningTopic } from "../reading/learning-topics.ts";
 import { renderMarkdownHtml } from "../reading/markdown-api.ts";
-import { randomUUID } from "node:crypto";
+import type { PdfReadingDocument, ReadingDocument, ReadingPage } from "../reading/types.ts";
 import { classifyCalibration, retrievePriorContext } from "../graph/prior-context.ts";
 import { commitStudyBatch, type StudyBatch, type StudyOperation } from "../graph/study-write.ts";
 import { loadGraph } from "../graph/store.ts";
 import type { Graph, Proposition, PropositionSource } from "../graph/types.ts";
 import { askModel, requireText } from "./lesson-model.ts";
-import { listSessions, loadSession, saveSession, withSessions } from "./lesson-store.ts";
+import { listSessions, loadSession, saveSession, sessionFile, withSessions } from "./lesson-store.ts";
 import {
   StudyError,
   type Confidence,
@@ -28,6 +31,7 @@ import {
 
 const CONFIDENCE: readonly Confidence[] = ["low", "medium", "high"];
 const SAFE_HINT_FALLBACK = "先从题目里的关键条件出发，想一想背后的原因。";
+const CHAPTER_EXCERPT_LIMIT = 14000;
 
 export async function startStudy(dir: string, request: StudyRequest, options?: StudyOptions): Promise<View> {
   return withSessions(dir, async () => {
@@ -78,9 +82,17 @@ async function startLesson(
 ): Promise<StudySession> {
   const goal = request.goal.trim();
   if (!goal) throw new StudyError(400, "回答是空的");
+  let topic: LearningTopic | undefined;
+  if (request.topicId !== undefined) {
+    if (typeof request.topicId !== "string" || !/^[\w-]+$/.test(request.topicId)) {
+      throw new StudyError(400, "无效的学习课题。");
+    }
+    topic = (await listLearningTopics(dir)).find(({ id }) => id === request.topicId);
+    if (!topic) throw new StudyError(404, "找不到这个学习课题。");
+  }
   const graph = await loadGraph(dir);
   const target = request.targetId ? requireProposition(graph.propositions, request.targetId) : undefined;
-  const session = blankSession("lesson", goal, request.origin, request.targetId);
+  const session = blankSession("lesson", goal, request.origin, request.targetId, topic?.id);
   if (request.origin?.documentId.startsWith("web-")) {
     if (!/^web-[a-zA-Z0-9_-]+$/.test(request.origin.documentId)) throw new StudyError(400, "无效的章节来源。");
     const doc = await loadDocument(dir, request.origin.documentId).catch(() => null);
@@ -102,6 +114,20 @@ async function startLesson(
     const text = clipPlainText(clip);
     const excerpt = text.length <= 14000 ? text : text.slice(0, 9500) + "\n[…]\n" + text.slice(-4500);
     session.chapter = { title: clip.title, book: clip.title, excerpt };
+  } else if (request.origin?.documentId.startsWith("doc-")) {
+    const { documentId, page = 1 } = request.origin;
+    if (!/^doc-[a-zA-Z0-9_-]+$/.test(documentId)) throw new StudyError(400, "无效的 PDF 文档来源。");
+    const doc = await loadDocument(dir, documentId).catch(() => null);
+    if (!doc || doc.kind === "web" || doc.kind === "markdown") throw new StudyError(404, "资料库里找不到这份 PDF 文档。");
+    const nearbyPages = doc.pages.filter((item) => Math.abs(item.page - page) <= 1).sort((a, b) => a.page - b.page);
+    session.origin = { ...request.origin, page };
+    session.chapter = {
+      title: nearbyPages.some((item) => item.page === page) ? `第 ${page} 页` : doc.title,
+      book: doc.title,
+      excerpt: fitExcerpt(pdfExcerptParts(doc, nearbyPages), CHAPTER_EXCERPT_LIMIT, "\n\n"),
+    };
+  } else if (topic && !request.origin) {
+    session.chapter = await topicChapter(dir, topic);
   }
   const prior = priorForLesson(graph, session);
   const asked = await askModel("probe-question", {
@@ -112,7 +138,94 @@ async function startLesson(
   if (prior.items.length) session.lesson.priorContext = prior.items;
   session.transcript.push(tutor(session.lesson.prompt));
   await saveSession(dir, session);
+  if (topic && !(await attachSessionToLearningTopic(dir, topic.id, session.id))) {
+    // The topic can be deleted while the tutor prepares the first question.
+    await rm(sessionFile(dir, session.id), { force: true });
+    throw new StudyError(404, "找不到这个学习课题。");
+  }
   return session;
+}
+
+async function topicChapter(dir: string, topic: LearningTopic): Promise<NonNullable<StudySession["chapter"]>> {
+  const stageByDocument = new Map<string, string>();
+  for (const stage of topic.stages) {
+    for (const id of stage.documentIds) {
+      if (!stageByDocument.has(id)) stageByDocument.set(id, stage.title);
+    }
+  }
+  const documentIds = [...new Set([...stageByDocument.keys(), ...topic.documentIds])].filter((id) => /^[\w-]+$/.test(id));
+  const documents = (await Promise.all(documentIds.map((id) => loadDocument(dir, id).catch(() => null))))
+    .filter((doc) => doc !== null);
+  const documentTitles = new Map(documents.map((doc) => [doc.id, doc.title]));
+  const connections = topic.connections.map((connection) => {
+    const from = documentTitles.get(connection.fromDocumentId) ?? connection.fromDocumentId;
+    const to = documentTitles.get(connection.toDocumentId) ?? connection.toDocumentId;
+    return `${from} → ${to}（${connection.label}）${connection.reason ? `：${connection.reason}` : ""}`;
+  });
+  const suffix = connections.length ? `\n\n资料关系：\n${fitExcerpt(connections, 1000)}` : "";
+  const contentBudget = CHAPTER_EXCERPT_LIMIT - suffix.length;
+  const overview = fitExcerpt([
+    `课题目标：${topic.goal}`,
+    topic.terms.length ? `关键词：${topic.terms.join("、")}` : "",
+  ], documents.length ? 2000 : contentBudget, "\n");
+  const chapter = { title: topic.title, book: topic.title };
+  if (!documents.length) return { ...chapter, excerpt: overview + suffix };
+
+  const prefix = `${overview}\n\n资料摘录：\n`;
+  const available = contentBudget - prefix.length;
+  // Each entry needs at least one character and one line break between entries.
+  const included = documents.slice(0, Math.floor((available + 1) / 2));
+  const budget = Math.floor((available + 1) / included.length) - 1;
+  const excerpts = included.map((doc) => topicDocumentExcerpt(doc, stageByDocument.get(doc.id), budget));
+  return { ...chapter, excerpt: prefix + excerpts.join("\n") + suffix };
+}
+
+function topicDocumentExcerpt(doc: ReadingDocument, stage: string | undefined, budget: number): string {
+  let kind: string;
+  let contents: string[];
+  if (doc.kind === "web") {
+    kind = "网页";
+    contents = [...doc.pages].sort((a, b) => a.order - b.order).slice(0, 2)
+      .map((page) => `${page.title}：${page.text}`);
+  } else if (doc.kind === "markdown") {
+    kind = "Markdown";
+    contents = [doc.markdown];
+  } else {
+    kind = "PDF";
+    const firstPage = doc.pages.find(({ page }) => page === 1) ?? doc.pages[0];
+    contents = pdfExcerptParts(doc, firstPage ? [firstPage] : []);
+  }
+  const metadataBudget = budget - Math.floor(budget / 3);
+  const title = `${doc.title}（${kind}）`.slice(0, metadataBudget);
+  const metadata = fitExcerpt([
+    doc.sourceUrl ? `来源：${doc.sourceUrl}` : "",
+    stage ? `阶段：${stage}` : "",
+  ], metadataBudget - title.length - 1);
+  const header = metadata ? `${title}\n${metadata}` : title;
+  const excerpt = fitExcerpt(contents, budget - header.length - 1);
+  return excerpt ? `${header}\n${excerpt}` : header;
+}
+
+function pdfExcerptParts(doc: PdfReadingDocument, pages: ReadingPage[]): string[] {
+  return [
+    doc.summary ? `摘要：${doc.summary}` : "",
+    ...pages.map(({ page, text }) => `第 ${page} 页：${text}`),
+  ];
+}
+
+function fitExcerpt(parts: string[], budget: number, separator = "\n"): string {
+  if (budget <= 0) return "";
+  const nonempty = parts.filter(Boolean);
+  let remaining = budget - separator.length * Math.max(0, nonempty.length - 1);
+  if (remaining < nonempty.length) return nonempty[0]?.slice(0, budget) ?? "";
+  const lengths = nonempty.map((part) => part.length).sort((a, b) => a - b);
+  // Keep short fields whole and give their unused space to the longer excerpts.
+  for (const [index, length] of lengths.entries()) {
+    const share = Math.floor(remaining / (lengths.length - index));
+    if (length > share) return nonempty.map((part) => part.slice(0, share)).join(separator);
+    remaining -= length;
+  }
+  return nonempty.join(separator);
 }
 
 async function startPractice(
@@ -979,6 +1092,7 @@ async function project(dir: string, session: StudySession): Promise<Record<strin
     mode: session.mode,
     revision: session.revision,
     kind: kindOf(session) as ViewKind,
+    ...(session.topicId ? { topicId: session.topicId } : {}),
   };
   if (session.mode === "practice") {
     if (head.kind === "practice-end") {
@@ -1006,9 +1120,7 @@ function projectPractice(
     const problem = practice.problem;
     if (!problem) throw new StudyError(503, "题目丢了");
     const view: Record<string, unknown> = {
-      id: head.id,
-      mode: head.mode,
-      revision: head.revision,
+      ...head,
       kind: "problem",
       promptId: problem.promptId,
       prompt: problem.prompt,
@@ -1023,9 +1135,7 @@ function projectPractice(
   const result = practice.result;
   if (!result) throw new StudyError(503, "结果丢了");
   return {
-    id: head.id,
-    mode: head.mode,
-    revision: head.revision,
+    ...head,
     kind: "practice-result",
     hasNextProblem: practice.propositionIds.some((id) => !practice.usedIds.includes(id)),
     promptId: result.promptId,
@@ -1135,6 +1245,7 @@ function blankSession(
   goal: string,
   origin: StudyRequest["origin"],
   targetId?: string,
+  topicId?: string,
 ): StudySession {
   return {
     id: newId("sess"),
@@ -1143,6 +1254,7 @@ function blankSession(
     goal,
     ...(origin ? { origin } : {}),
     ...(targetId ? { targetId } : {}),
+    ...(topicId ? { topicId } : {}),
     transcript: [],
     requests: {},
     pending: null,
