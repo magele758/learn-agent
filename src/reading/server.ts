@@ -14,12 +14,28 @@ import {
   type AgentHomeConfig,
 } from "./agent-home.ts";
 import { askAboutHighlight } from "./ask.ts";
+import {
+  BatchImportError,
+  importBatchItems,
+  previewBatchImport,
+  type BatchImportDeps,
+  type BatchImportRequestItem,
+} from "./batch-import.ts";
 import { listDocuments, loadDocument } from "./import-pdf.ts";
 import { LibraryError, libraryDocuments, uploadLibraryFile } from "./library.ts";
 import { obsidianSync, requireLearningPeer, requirePairedWorkspacePeer, requireFileToken, SyncError, waitForObsidianScope } from "./obsidian-sync.ts";
 import { CLIP_ID_PATTERN, clipPlainText, listClips, loadClip, saveClip } from "./clips.ts";
 import { ensureClipLinks, listClipLinks, reviewClipLink } from "./clip-links.ts";
-import { attachDocumentToLearningTopic, createLearningTopic, listLearningTopics } from "./learning-topics.ts";
+import {
+  attachDocumentToLearningTopic,
+  createLearningTopic,
+  deleteLearningTopic,
+  listLearningTopics,
+  TopicError,
+  updateLearningTopic,
+  type TopicCreateInput,
+  type TopicUpdateInput,
+} from "./learning-topics.ts";
 import { listDiscoveries, generateDiscovery, confirmDiscovery } from "./discoveries.ts";
 import { buildReviewQueue } from "../graph/review-schedule.ts";
 import { loadGraph } from "../graph/store.ts";
@@ -47,6 +63,8 @@ const WORKSPACE_ASSETS: Record<string, [string, string]> = {
   "/web-reader.js": ["./web-reader.js", "text/javascript; charset=utf-8"],
   "/web-reader.css": ["./web-reader.css", "text/css; charset=utf-8"],
   "/topic-graph.js": ["./topic-graph.js", "text/javascript; charset=utf-8"],
+  "/topic-studio.js": ["./topic-studio.js", "text/javascript; charset=utf-8"],
+  "/topic-studio.css": ["./topic-studio.css", "text/css; charset=utf-8"],
   "/discovery.js": ["./discovery.js", "text/javascript; charset=utf-8"],
   "/discovery.css": ["./discovery.css", "text/css; charset=utf-8"],
   "/chapter-notes.js": ["./chapter-notes.js", "text/javascript; charset=utf-8"],
@@ -66,6 +84,10 @@ const WORKSPACE_ASSETS: Record<string, [string, string]> = {
 
 const VIEWER_SCRIPT = fileURLToPath(new URL("./viewer-page.js", import.meta.url));
 const LEARNING_SCRIPT = fileURLToPath(new URL("./learning-page.js", import.meta.url));
+const TOPICS_PATH = "/api/learn/topics";
+const TOPIC_DETAIL_PATH = /^\/api\/learn\/topics\/([\w-]+)$/;
+const BATCH_PREVIEW_PATH = "/api/learn/library/batch/preview";
+const BATCH_IMPORT_PATH = "/api/learn/library/batch/import";
 
 export interface StartReaderOptions {
   dir: string;
@@ -74,6 +96,7 @@ export interface StartReaderOptions {
   host?: string;
   complete?: (prompt: string) => Promise<string>;
   agentHome?: Partial<AgentHomeConfig> | null;
+  batchImport?: BatchImportDeps;
 }
 
 export interface ReaderServer {
@@ -132,6 +155,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: StartR
     if (pathname === "/api/learn/obsidian" || pathname === "/api/learn/obsidian/scope") {
       await syncVault(req, res);
       return;
+    }
+    if (
+      pathname === TOPICS_PATH || TOPIC_DETAIL_PATH.test(pathname) ||
+      pathname === BATCH_PREVIEW_PATH || pathname === BATCH_IMPORT_PATH
+    ) {
+      res.setHeader("cache-control", "private, no-store");
     }
     const clipWriter = pathname === "/api/learn/clips" && (req.method === "POST" || req.method === "OPTIONS");
     if (
@@ -244,6 +273,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: StartR
     if (res.headersSent) return;
     if (error instanceof AgentHomeError) {
       sendJson(res, error.status, { error: error.message, agentHomeOffline: error.offline });
+      return;
+    }
+    if (error instanceof TopicError || error instanceof BatchImportError) {
+      sendJson(res, error.status, { error: error.message });
       return;
     }
     if (error instanceof StudyError || error instanceof WebImportError || error instanceof SyncError) {
@@ -756,9 +789,47 @@ async function routeLearn(
   pathname: string,
 ): Promise<boolean> {
   const studyOptions = options.complete ? { complete: options.complete } : undefined;
-  if (req.method === "GET" && pathname === "/api/learn/topics") {
+  if (pathname === TOPICS_PATH && (req.method === "GET" || req.method === "POST")) {
     await requireLearningPeer(req, options.dir);
-    sendJson(res, 200, { topics: await listLearningTopics(options.dir) });
+    if (req.method === "GET") {
+      sendJson(res, 200, { topics: await listLearningTopics(options.dir) });
+    } else {
+      const { title, goal, terms, documentIds, stages, connections } = await readJsonRecord(req);
+      const topic = await createLearningTopic(options.dir, {
+        title, goal, terms, documentIds, stages, connections,
+      } as TopicCreateInput);
+      sendJson(res, 201, { topic });
+    }
+    return true;
+  }
+  const topicMatch = TOPIC_DETAIL_PATH.exec(pathname);
+  if (topicMatch && (req.method === "PATCH" || req.method === "DELETE")) {
+    await requireLearningPeer(req, options.dir);
+    const id = topicMatch[1];
+    if (req.method === "DELETE") {
+      sendJson(res, 200, await deleteLearningTopic(options.dir, id));
+    } else {
+      const body = await readJsonRecord(req);
+      const topic = await updateLearningTopic(options.dir, id, body as TopicUpdateInput);
+      sendJson(res, 200, { topic });
+    }
+    return true;
+  }
+  if (req.method === "POST" && (pathname === BATCH_PREVIEW_PATH || pathname === BATCH_IMPORT_PATH)) {
+    await requireLearningPeer(req, options.dir);
+    const body = await readJsonRecord(req);
+    if (pathname === BATCH_PREVIEW_PATH) {
+      if (typeof body.text !== "string" || body.text.length > 65_536) {
+        throw new BatchImportError(400, "请输入不超过 65536 个字符的资料列表。");
+      }
+      sendJson(res, 200, await previewBatchImport(options.dir, body.text, options.batchImport));
+    } else {
+      if (!Array.isArray(body.items) || !body.items.every(isBatchImportRequestItem)) {
+        throw new BatchImportError(400, "导入资料列表格式无效。");
+      }
+      const batchOptions = parseBatchImportOptions(body);
+      sendJson(res, 200, await importBatchItems(options.dir, body.items, batchOptions, options.batchImport));
+    }
     return true;
   }
   if (req.method === "GET" && pathname === "/api/learn/clip-links") {
@@ -916,6 +987,10 @@ async function routeLearn(
   }
   if (req.method === "POST" && pathname === "/api/learn/sessions") {
     const request = parseStudyRequest(parseRecord(await readBody(req)));
+    if (request.mode === "lesson" && request.topicId !== undefined) {
+      res.setHeader("cache-control", "private, no-store");
+      await requireLearningPeer(req, options.dir);
+    }
     sendJson(res, 201, await startStudy(options.dir, request, studyOptions));
     return true;
   }
@@ -976,6 +1051,42 @@ function parseRecord(raw: string): Record<string, unknown> {
   return value;
 }
 
+async function readJsonRecord(req: IncomingMessage): Promise<Record<string, unknown>> {
+  if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    throw new HttpError(415, "请提交 JSON 格式的数据。");
+  }
+  return parseRecord(await readBody(req));
+}
+
+function isBatchImportRequestItem(value: unknown): value is BatchImportRequestItem {
+  if (!isRecord(value)) return false;
+  const { url, kind, arxivId, title, summary, sourceUrl } = value;
+  return typeof url === "string" && url.trim() !== "" &&
+    (kind === "arxiv-pdf" || kind === "arxiv-html" || kind === "remote-pdf" || kind === "web-page") &&
+    [arxivId, title, summary, sourceUrl].every((field) => field === undefined || typeof field === "string");
+}
+
+function parseBatchImportOptions(body: Record<string, unknown>) {
+  const { topicId, stageTitle } = body;
+  if (topicId !== undefined && (typeof topicId !== "string" || !/^[\w-]+$/.test(topicId))) {
+    throw new BatchImportError(400, "无效的学习课题 ID。");
+  }
+  if (stageTitle !== undefined && typeof stageTitle !== "string") {
+    throw new BatchImportError(400, "阶段名称必须是文本。");
+  }
+  if (body.newTopic === undefined) return { topicId, stageTitle };
+  if (!isRecord(body.newTopic)) throw new BatchImportError(400, "新课题格式无效。");
+  const { title, goal, terms } = body.newTopic;
+  if (
+    typeof title !== "string" ||
+    (goal !== undefined && typeof goal !== "string") ||
+    (terms !== undefined && (!Array.isArray(terms) || !terms.every((term) => typeof term === "string")))
+  ) {
+    throw new BatchImportError(400, "新课题格式无效。");
+  }
+  return { topicId, stageTitle, newTopic: { title, goal, terms } };
+}
+
 function parseHighlightBody(raw: string): HighlightBody {
   let value: unknown;
   try {
@@ -1029,7 +1140,8 @@ function pathnameOf(req: IncomingMessage): string {
 }
 
 function sendText(res: ServerResponse, status: number, body: string, contentType = "text/plain; charset=utf-8"): void {
-  res.writeHead(status, { "content-type": contentType, "cache-control": "no-store" });
+  if (!res.hasHeader("cache-control")) res.setHeader("cache-control", "no-store");
+  res.writeHead(status, { "content-type": contentType });
   res.end(body);
 }
 
@@ -1130,6 +1242,10 @@ function parseStudyRequest(body: Record<string, unknown>): StudyRequest {
     if (body.targetId !== undefined) {
       if (typeof body.targetId !== "string" || body.targetId.trim() === "") throw new HttpError(400, "invalid target");
       request.targetId = body.targetId.trim();
+    }
+    if (body.topicId !== undefined) {
+      if (typeof body.topicId !== "string" || !/^[\w-]+$/.test(body.topicId)) throw new HttpError(400, "invalid topicId");
+      request.topicId = body.topicId;
     }
     const origin = readOrigin(body.origin);
     if (origin) request.origin = origin;
