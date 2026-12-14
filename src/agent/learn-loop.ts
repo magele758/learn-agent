@@ -1,10 +1,4 @@
-import {
-  createAssembledLoop,
-  OpenAICompatibleAdapter,
-  type SessionMessage,
-  type ToolContract,
-} from "@ppeng/agent-loop";
-import { createDefaultMemoryStore, DEFAULT_EMBED_AGENT } from "@ppeng/agent-loop/mini";
+import type { SessionMessage, ToolContract } from "@ppeng/agent-loop";
 
 const MISSING_KEY = "OPENAI_API_KEY is missing. Set the OPENAI_API_KEY environment variable.";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
@@ -29,6 +23,8 @@ export async function runFullPresetTurn(input: {
   if (!apiKey) throw new Error(MISSING_KEY);
   const baseUrl = process.env.OPENAI_BASE_URL?.trim() || DEFAULT_BASE_URL;
   const model = process.env.OPENAI_MODEL?.trim() || DEFAULT_MODEL;
+  const [{ createAssembledLoop, OpenAICompatibleAdapter }, { createDefaultMemoryStore, DEFAULT_EMBED_AGENT }] =
+    await Promise.all([import("@ppeng/agent-loop"), import("@ppeng/agent-loop/mini")]);
   const { store, surface } = createDefaultMemoryStore({ agent: DEFAULT_EMBED_AGENT });
   const session = surface.createSession({
     title: input.title,

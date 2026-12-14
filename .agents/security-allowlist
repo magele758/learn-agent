@@ -2,3 +2,6 @@
 # 只登记明显的假值（测试夹具、文档示例），不登记真实的主机名 / IP / 路径 / 密钥。
 # gitleaks 的命中改用 .gitleaksignore（指纹）或在该行写 gitleaks:allow。
 # 例：^tests?/fixtures/.*\b100\.64\.0\.1\b
+^src/reading/web-import\.check\.ts:.*\b100\.64\.0\.1\b
+^src/reading/batch-import\.ts:.*const tokens = extractRawTokens\(
+^src/reading/topic-studio\.check\.js:.*const tokens = parseCompoundTokens\(

@@ -32,3 +32,20 @@ run_unit() {
   echo "  · 无仓库外依赖，直接跑不加载该包的检查"
   node --experimental-strip-types src/cli/check.ts
 }
+
+run_integration() {
+  if install_deps; then
+    echo "  \$ npm run test:all"
+    npm run test:all
+    return
+  fi
+  echo "  · 这台机器没有仓库外的 agent-loop，跳过集成测试"
+}
+
+run_e2e() {
+  echo "  · package.json 没有脚本 test:e2e e2e（跳过）"
+}
+
+run_slow() {
+  echo "  · package.json 没有脚本 test:full test:slow（跳过）"
+}
