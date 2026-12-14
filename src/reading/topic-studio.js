@@ -1343,6 +1343,7 @@ window.LearnTopicStudio = (() => {
 
     let isSubmitting = false;
     let isDeleting = false;
+    let createdTopicDraft = null;
     let pickedDocIds = new Set();
     let createSearchQuery = "";
     let editSearchQuery = "";
@@ -1430,6 +1431,7 @@ window.LearnTopicStudio = (() => {
 
     function handleClose() {
       if (isSubmitting || isDeleting) return;
+      createdTopicDraft = null;
       if (typeof opts.onClose === "function") {
         opts.onClose();
       }
@@ -1442,6 +1444,10 @@ window.LearnTopicStudio = (() => {
         return;
       }
       const hasPaste = Boolean(pasteLinksInput && pasteLinksInput.value.trim());
+      if (createdTopicDraft) {
+        submitBtn.textContent = hasPaste ? "重新导入资料到已建课题" : "完成";
+        return;
+      }
       submitBtn.textContent = hasPaste ? "创建课题并导入资料" : "创建课题";
     }
 
@@ -1904,33 +1910,41 @@ window.LearnTopicStudio = (() => {
 
       isSubmitting = true;
       renderImportReport("", []);
-      setStatus(statusEl, "正在创建课题…", "pending");
+      setStatus(
+        statusEl,
+        createdTopicDraft ? "正在为已建课题识别粘贴的资料…" : "正在创建课题…",
+        "pending"
+      );
       syncDrawerDisabled();
 
-      let latestTopic = null;
+      let latestTopic = createdTopicDraft;
       let importedResult = null;
+      let hasImportWarning = false;
 
-      try {
-        const createdPayload = await requestJson("/api/learn/topics", {
-          method: "POST",
-          body: createPayload,
-          fallbackError: "创建课题失败，请重试。",
-        });
-        const createdTopic = extractTopic(createdPayload);
-        if (!createdTopic) {
-          throw new Error("创建课题响应无效，请稍后重试。");
+      if (!latestTopic) {
+        try {
+          const createdPayload = await requestJson("/api/learn/topics", {
+            method: "POST",
+            body: createPayload,
+            fallbackError: "创建课题失败，请重试。",
+          });
+          const createdTopic = extractTopic(createdPayload);
+          if (!createdTopic) {
+            throw new Error("创建课题响应无效，请稍后重试。");
+          }
+          latestTopic = createdTopic;
+          createdTopicDraft = createdTopic;
+          invalidateTopicsCache();
+        } catch (error) {
+          setStatus(
+            statusEl,
+            (error && error.message) || "创建课题失败，请重试。",
+            "error"
+          );
+          isSubmitting = false;
+          syncDrawerDisabled();
+          return;
         }
-        latestTopic = createdTopic;
-        invalidateTopicsCache();
-      } catch (error) {
-        setStatus(
-          statusEl,
-          (error && error.message) || "创建课题失败，请重试。",
-          "error"
-        );
-        isSubmitting = false;
-        syncDrawerDisabled();
-        return;
       }
 
       if (pasteLinks) {
@@ -2008,6 +2022,7 @@ window.LearnTopicStudio = (() => {
                 : previewItems.length - failedResults.length;
 
             if (issues.length > 0) {
+              hasImportWarning = true;
               renderImportReport(
                 "课题「" +
                   latestTopic.title +
@@ -2032,6 +2047,7 @@ window.LearnTopicStudio = (() => {
               );
             }
           } else {
+            hasImportWarning = true;
             const issues = invalidItems.map((inv) => ({
               label: inv.raw || "无效条目",
               reason: inv.reason || "格式无法识别",
@@ -2046,6 +2062,7 @@ window.LearnTopicStudio = (() => {
             setStatus(statusEl, "课题已创建，但粘贴内容未识别到可导入资料。", "info");
           }
         } catch (importErr) {
+          hasImportWarning = true;
           renderImportReport(
             "课题「" +
               latestTopic.title +
@@ -2060,6 +2077,7 @@ window.LearnTopicStudio = (() => {
         setStatus(statusEl, "课题「" + latestTopic.title + "」已创建。", "success");
       }
 
+      createdTopicDraft = hasImportWarning ? latestTopic : null;
       isSubmitting = false;
       syncDrawerDisabled();
 
@@ -2578,6 +2596,7 @@ window.LearnTopicStudio = (() => {
       }
       isSubmitting = false;
       isDeleting = false;
+      createdTopicDraft = null;
       pickedDocIds = new Set();
       createSearchQuery = "";
       editSearchQuery = "";

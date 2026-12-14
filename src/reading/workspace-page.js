@@ -773,8 +773,9 @@ async function showDesk() {
     batchPanel?.setTopics(courses);
 
     const active = rows.find(r => !r.completed);
+    const activeTopic = active ? courses.find(t => t.sessionId === active.id) : null;
     const matchedSelected = selectedTopicId ? courses.find(t => t.id === selectedTopicId) : null;
-    const topic = matchedSelected || (active ? courses.find(t => t.sessionId === active.id) : null) || courses[0] || null;
+    const topic = matchedSelected || (active ? activeTopic : courses[0]) || null;
     currentTopic = topic;
 
     if (selectedTopicId && !matchedSelected) {
@@ -788,13 +789,19 @@ async function showDesk() {
     if (courses.length) {
       topicSelect.hidden = false;
       topicSelect.replaceChildren();
+      if (active && !activeTopic) {
+        const standaloneOption = h("option", "进行中的课程：" + (active.title || "当前课程"));
+        standaloneOption.value = "";
+        if (!topic) standaloneOption.selected = true;
+        topicSelect.append(standaloneOption);
+      }
       for (const course of courses) {
         const option = h("option", course.title || course.id);
         option.value = course.id;
         if (topic && course.id === topic.id) option.selected = true;
         topicSelect.append(option);
       }
-      if (topic) topicSelect.value = topic.id;
+      topicSelect.value = topic ? topic.id : "";
     } else {
       topicSelect.hidden = true;
       topicSelect.replaceChildren();

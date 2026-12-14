@@ -2540,4 +2540,68 @@ assert.equal(
   );
 }
 
+// Scenario D: Create topic succeeds, batch preview fails, retry MUST reuse created topic without duplicate POST
+{
+  fetchCalls.length = 0;
+  const created = { id: "topic-retry-1", title: "重试测试课题", goal: "避免重复建课题", terms: [], documentIds: [], stages: [] };
+  const imported = { ...created, documentIds: ["doc-retry-1"] };
+  let previewCalls = 0;
+  let createCalls = 0;
+
+  fetchHandler = async (req) => {
+    if (req.method === "POST" && req.url === "/api/learn/topics") {
+      createCalls += 1;
+      return jsonResponse({ topic: created }, 201);
+    }
+    if (req.method === "POST" && req.url === "/api/learn/library/batch/preview") {
+      previewCalls += 1;
+      if (previewCalls === 1) {
+        return jsonResponse({ error: "临时网络错误" }, 502);
+      }
+      return jsonResponse({
+        items: [{ id: "i1", raw: "1706.03762", kind: "arxiv-pdf", url: "https://arxiv.org/pdf/1706.03762.pdf", arxivId: "1706.03762", absUrl: "https://arxiv.org/abs/1706.03762", title: "Attention Is All You Need" }],
+        invalid: [],
+        maxItems: 20,
+      });
+    }
+    if (req.method === "POST" && req.url === "/api/learn/library/batch/import") {
+      assert.equal(req.body.topicId, "topic-retry-1", "Retry import must target already created topic");
+      return jsonResponse({
+        results: [{ url: "https://arxiv.org/pdf/1706.03762.pdf", kind: "arxiv-pdf", arxivId: "1706.03762", ok: true, document: { id: "doc-retry-1", title: "Attention Is All You Need", pageCount: 15 } }],
+        importedDocumentIds: ["doc-retry-1"],
+        succeededCount: 1,
+        failedCount: 0,
+        topic: imported,
+      });
+    }
+    throw new Error(`Unexpected request in Scenario D: ${req.method} ${req.url}`);
+  };
+
+  const drawer = window.LearnTopicStudio.createTopicDrawer({
+    mode: "create",
+    topic: null,
+    documents: [],
+    onSaved() {},
+  });
+
+  const titleEl = byField(drawer.panel, "topic-title");
+  const pasteEl = byField(drawer.panel, "paste-links");
+  const submitBtn = findSubmitButton(drawer.panel);
+  setFieldValue(titleEl, "重试测试课题");
+  setFieldValue(pasteEl, "1706.03762");
+
+  // First click: creates topic, preview fails
+  submitBtn.click();
+  await flushAsync();
+  assert.equal(createCalls, 1, "First submit must create topic once");
+  assert.equal(previewCalls, 1, "First submit must call batch preview once");
+  assert.ok(submitBtn.textContent.includes("重新导入"), "Submit button should indicate retry into created topic");
+
+  // Second click: MUST NOT POST /api/learn/topics again, only retries batch preview + import
+  submitBtn.click();
+  await flushAsync();
+  assert.equal(createCalls, 1, "Retry submit must NOT create a duplicate topic");
+  assert.equal(previewCalls, 2, "Retry submit must call batch preview a second time");
+}
+
 console.log("topic-studio ok");
