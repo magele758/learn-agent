@@ -155,6 +155,7 @@ export interface PendingWrite {
 
 export interface StudySession {
   chapter?: { title: string; book: string; excerpt: string };
+  topicId?: string;
   id: string;
   updatedAt?: string;
   mode: "lesson" | "practice";
@@ -173,6 +174,7 @@ export interface LessonRequest {
   mode: "lesson";
   goal: string;
   targetId?: string;
+  topicId?: string;
   origin?: Origin;
 }
 

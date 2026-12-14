@@ -32,7 +32,9 @@ export async function libraryDocuments(dir: string) {
       ? { kind, sourceUrl }
       : kind === "markdown"
         ? { kind, sourceName, headingCount }
-        : {}),
+        : sourceUrl
+          ? { sourceUrl }
+          : {}),
     id, title, pageCount, importedAt, annotationCount: counts.get(id) ?? 0,
   })).sort((a, b) => b.importedAt.localeCompare(a.importedAt) || a.id.localeCompare(b.id));
 }

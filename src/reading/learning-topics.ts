@@ -13,17 +13,45 @@ interface IndexNote {
   links: string[];
   urls: string[];
 }
-interface Stage {
+export interface TopicStage {
   title: string;
   documentIds: string[];
 }
-interface Connection {
+export interface TopicConnection {
   fromDocumentId: string;
   toDocumentId: string;
   label: string;
   reason: string;
   quote: string;
   url: string;
+}
+export class TopicError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "TopicError";
+    this.status = status;
+  }
+}
+export interface TopicCreateInput {
+  title: string;
+  goal?: string;
+  documentIds?: string[];
+  terms?: string[];
+  stages?: TopicStage[];
+  connections?: TopicConnection[];
+}
+export interface TopicUpdateInput {
+  title?: string;
+  goal?: string;
+  terms?: string[];
+  documentIds?: string[];
+  addDocumentIds?: string[];
+  removeDocumentIds?: string[];
+  stages?: TopicStage[];
+  connections?: TopicConnection[];
+  sessionId?: string | null;
 }
 interface TopicDefinition {
   id: string;
@@ -34,8 +62,8 @@ interface TopicDefinition {
   hubPath?: string;
   terms?: string[];
   documentIds?: string[];
-  stages?: Stage[];
-  connections?: Connection[];
+  stages?: TopicStage[];
+  connections?: TopicConnection[];
 }
 export interface LearningTopic {
   id: string;
@@ -47,8 +75,8 @@ export interface LearningTopic {
   terms: string[];
   documentIds: string[];
   notePaths: string[];
-  stages: Stage[];
-  connections: Connection[];
+  stages: TopicStage[];
+  connections: TopicConnection[];
 }
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 const unique = <T>(values: T[]) => [...new Set(values)];
@@ -250,7 +278,7 @@ async function writeTopicDefinition(dir: string, record: TopicDefinition): Promi
 
 export async function createLearningTopic(
   dir: string,
-  input: { title: string; goal?: string; documentIds?: string[]; terms?: string[] },
+  input: TopicCreateInput,
 ): Promise<LearningTopic> {
   const title = input.title.trim();
   if (!title) throw new Error("领域名称不能为空。");
@@ -309,4 +337,27 @@ export async function attachDocumentToLearningTopic(
     const refreshed = await listLearningTopics(dir);
     return refreshed.find((t) => t.id === cleanTopicId) ?? null;
   });
+}
+
+export async function updateLearningTopic(
+  _dir: string,
+  _topicId: string,
+  _input: TopicUpdateInput,
+): Promise<LearningTopic> {
+  throw new TopicError(501, "updateLearningTopic stub");
+}
+
+export async function deleteLearningTopic(
+  _dir: string,
+  _topicId: string,
+): Promise<{ deleted: true; id: string }> {
+  throw new TopicError(501, "deleteLearningTopic stub");
+}
+
+export async function attachSessionToLearningTopic(
+  _dir: string,
+  _topicId: string,
+  _sessionId: string,
+): Promise<LearningTopic | null> {
+  return null;
 }
