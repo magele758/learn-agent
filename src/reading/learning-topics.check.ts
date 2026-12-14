@@ -5,6 +5,7 @@ import path from "node:path";
 import { saveSession } from "../session/lesson-store.ts";
 import { documentPath } from "./import-pdf.ts";
 import {
+  attachDocumentsToLearningTopic,
   attachSessionToLearningTopic,
   createLearningTopic,
   deleteLearningTopic,
@@ -177,11 +178,13 @@ try {
   assert.equal(await attachSessionToLearningTopic(dir, "missing-topic", firstSession), null);
 
   await Promise.all([
-    updateLearningTopic(dir, created.id, { addDocumentIds: [primer] }),
-    updateLearningTopic(dir, created.id, { addDocumentIds: [method] }),
+    attachDocumentsToLearningTopic(dir, created.id, [primer], "并发阶段"),
+    attachDocumentsToLearningTopic(dir, created.id, [method], "并发阶段"),
   ]);
   const current = (await listLearningTopics(dir)).find((topic) => topic.id === created.id);
   assert.deepEqual(new Set(current?.documentIds), new Set([intro, advanced, primer, method]));
+  const concurrentStage = current?.stages.find((stage) => stage.title === "并发阶段");
+  assert.deepEqual(new Set(concurrentStage?.documentIds), new Set([primer, method]));
   assert.deepEqual(await deleteLearningTopic(dir, created.id), { deleted: true, id: created.id });
   await assert.rejects(readTopic(created.id), { code: "ENOENT" });
   assert.ok(!(await listLearningTopics(dir)).some((topic) => topic.id === created.id));
@@ -200,9 +203,11 @@ try {
   assert.deepEqual(boundHub?.notePaths, [hubPath]);
   assert.deepEqual(boundHub?.terms, ["oceanography"]);
   assert.equal((await readTopic(hub.id)).sessionId, firstSession);
-  assert.deepEqual(await deleteLearningTopic(dir, hub.id), { deleted: true, id: hub.id });
-  await assert.rejects(readTopic(hub.id), { code: "ENOENT" });
-  assert.deepEqual(await listLearningTopics(dir), [hub]);
+  await assert.rejects(deleteLearningTopic(dir, hub.id), topicError(
+    409,
+    "该课题来自 Obsidian 笔记标签，请先在 Obsidian 移除「学习课题」标签。",
+  ));
+  assert.equal((await listLearningTopics(dir)).length, 1);
 
   const editedHub = await updateLearningTopic(dir, hub.id, { title: "Field study", terms: ["currents"] });
   assert.equal(editedHub.id, hub.id);

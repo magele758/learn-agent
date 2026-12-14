@@ -287,7 +287,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: StartR
       sendText(res, error.status, error.message);
       return;
     }
-    sendText(res, 500, error instanceof Error ? error.message : String(error));
+    const pathname = pathnameOf(req);
+    if (pathname === "/api/learn/topics" || pathname.startsWith("/api/learn/topics/") || pathname.startsWith("/api/learn/library/batch/")) {
+      sendJson(res, 500, { error: "服务暂时无法处理这个请求，请稍后重试。" });
+      return;
+    }
+    sendText(res, 500, "服务暂时无法处理请求，请稍后重试。");
   }
 }
 

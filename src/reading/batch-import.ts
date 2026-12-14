@@ -5,12 +5,12 @@ import { isIP } from "node:net";
 import { promisify } from "node:util";
 import ipaddr from "ipaddr.js";
 import { importPdfBuffer, listDocuments } from "./import-pdf.ts";
+import { LibraryError } from "./library.ts";
 import {
   TopicError,
-  attachDocumentToLearningTopic,
+  attachDocumentsToLearningTopic,
   createLearningTopic,
   listLearningTopics,
-  updateLearningTopic,
   type LearningTopic,
 } from "./learning-topics.ts";
 import { WebImportError, webUrl } from "./web-fetch.ts";
@@ -81,6 +81,7 @@ export interface BatchImportResult {
   succeededCount: number;
   failedCount: number;
   topic?: LearningTopic | null;
+  topicWarning?: string;
 }
 
 export interface ArxivMetadata {
@@ -1044,6 +1045,9 @@ async function importSingleBatchItem(
   const selectedUrls = [chosen.url];
 
   const imported = await importWebFn(dir, entryUrl, selectedUrls);
+  if (imported.failures.length > 0) {
+    throw new BatchImportError(502, imported.failures[0].reason || "该章节暂时无法读取。");
+  }
   return {
     url: item.url,
     kind: item.kind,
@@ -1079,6 +1083,16 @@ export async function importBatchItems(
   if (options?.newTopic && !options.newTopic.title?.trim()) {
     throw new BatchImportError(400, "课题名称不能为空。");
   }
+  const targetTopicId = !options?.newTopic && options?.topicId?.trim() ? options.topicId.trim() : "";
+  if (targetTopicId) {
+    if (!/^[\w-]+$/.test(targetTopicId)) {
+      throw new BatchImportError(400, "无效的学习课题 ID。");
+    }
+    const existingTopics = await listLearningTopics(dir);
+    if (!existingTopics.some((t) => t.id === targetTopicId)) {
+      throw new BatchImportError(404, "找不到指定的学习课题。");
+    }
+  }
 
   const results: BatchImportResultItem[] = new Array(items.length);
   let cursor = 0;
@@ -1090,13 +1104,19 @@ export async function importBatchItems(
       try {
         results[index] = await importSingleBatchItem(dir, item, deps);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const safeMessage =
+          error instanceof BatchImportError ||
+          error instanceof WebImportError ||
+          error instanceof LibraryError ||
+          error instanceof TopicError
+            ? error.message
+            : "该条目导入失败，请稍后重试。";
         results[index] = {
           url: item?.url ?? "",
           kind: item?.kind ?? "web-page",
           ...(item?.arxivId ? { arxivId: item.arxivId } : {}),
           ok: false,
-          error: message || "导入失败，请稍后重试。",
+          error: safeMessage || "该条目导入失败，请稍后重试。",
         };
       }
     }
@@ -1121,6 +1141,7 @@ export async function importBatchItems(
 
   const stageTitle = options?.stageTitle?.trim();
   let topic: LearningTopic | null | undefined;
+  let topicWarning: string | undefined;
 
   if (options?.newTopic) {
     topic = await createLearningTopic(dir, {
@@ -1132,45 +1153,17 @@ export async function importBatchItems(
         ? { stages: [{ title: stageTitle, documentIds: importedDocumentIds }] }
         : {}),
     });
-  } else if (options?.topicId?.trim()) {
-    const topicId = options.topicId.trim();
+  } else if (targetTopicId) {
     if (importedDocumentIds.length === 0) {
       const existingTopics = await listLearningTopics(dir);
-      topic = existingTopics.find((t) => t.id === topicId) ?? null;
-    } else {
-      let updatedWithStage = false;
-      if (stageTitle) {
-        const existingTopics = await listLearningTopics(dir);
-        const current = existingTopics.find((t) => t.id === topicId);
-        if (current) {
-          const nextStages = current.stages.map((s) => ({ ...s, documentIds: [...s.documentIds] }));
-          const existingStage = nextStages.find((s) => s.title === stageTitle);
-          if (existingStage) {
-            for (const docId of importedDocumentIds) {
-              if (!existingStage.documentIds.includes(docId)) {
-                existingStage.documentIds.push(docId);
-              }
-            }
-          } else {
-            nextStages.push({ title: stageTitle, documentIds: [...importedDocumentIds] });
-          }
-          try {
-            topic = await updateLearningTopic(dir, topicId, {
-              addDocumentIds: importedDocumentIds,
-              stages: nextStages,
-            });
-            updatedWithStage = true;
-          } catch (error) {
-            if (!(error instanceof TopicError && error.status === 501)) {
-              throw error;
-            }
-          }
-        }
+      topic = existingTopics.find((t) => t.id === targetTopicId) ?? null;
+      if (!topic) {
+        topicWarning = "目标课题在导入期间已被删除。";
       }
-      if (!updatedWithStage) {
-        for (const docId of importedDocumentIds) {
-          topic = await attachDocumentToLearningTopic(dir, topicId, docId);
-        }
+    } else {
+      topic = await attachDocumentsToLearningTopic(dir, targetTopicId, importedDocumentIds, stageTitle);
+      if (!topic) {
+        topicWarning = "资料已导入书架，但目标课题在导入期间已被删除，未能自动归入课题。";
       }
     }
   }
@@ -1181,5 +1174,6 @@ export async function importBatchItems(
     succeededCount,
     failedCount,
     ...(topic !== undefined ? { topic } : {}),
+    ...(topicWarning ? { topicWarning } : {}),
   };
 }

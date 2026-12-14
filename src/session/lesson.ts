@@ -117,12 +117,14 @@ async function startLesson(
   } else if (request.origin?.documentId.startsWith("doc-")) {
     const { documentId, page = 1 } = request.origin;
     if (!/^doc-[a-zA-Z0-9_-]+$/.test(documentId)) throw new StudyError(400, "无效的 PDF 文档来源。");
+    if (!Number.isInteger(page) || page < 1) throw new StudyError(400, "无效的 PDF 页码。");
     const doc = await loadDocument(dir, documentId).catch(() => null);
     if (!doc || doc.kind === "web" || doc.kind === "markdown") throw new StudyError(404, "资料库里找不到这份 PDF 文档。");
+    if (!doc.pages.some((item) => item.page === page)) throw new StudyError(404, "资料库里找不到这一页。");
     const nearbyPages = doc.pages.filter((item) => Math.abs(item.page - page) <= 1).sort((a, b) => a.page - b.page);
     session.origin = { ...request.origin, page };
     session.chapter = {
-      title: nearbyPages.some((item) => item.page === page) ? `第 ${page} 页` : doc.title,
+      title: `第 ${page} 页`,
       book: doc.title,
       excerpt: fitExcerpt(pdfExcerptParts(doc, nearbyPages), CHAPTER_EXCERPT_LIMIT, "\n\n"),
     };

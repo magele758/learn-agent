@@ -1030,6 +1030,73 @@ async function testImportBatchItems(root: string): Promise<void> {
   assert.deepEqual(fetchedPdfUrls, ["https://example.org/safe.pdf"]);
   assert.deepEqual(previewedWebUrls, []);
   assert.deepEqual(importedWebCalls, []);
+
+  // Audit regressions:
+  // 1) Web import returning failures must NOT be reported as ok: true
+  const webFailRes = await importBatchItems(
+    dir,
+    [{ url: "https://docs.example.org/ch2", kind: "web-page" }],
+    undefined,
+    {
+      previewWeb: async (url) => ({ title: "Docs", url, chapters: [{ title: "Ch2", url }] }),
+      importWeb: async (_d, url) => ({
+        document: { id: "web-existing", title: "Docs", kind: "web", sourceUrl: url, pages: [{ page: 1 }] },
+        alreadyImported: true,
+        failures: [{ title: "Ch2", url, reason: "该章暂时无法读取。" }],
+      }),
+    },
+  );
+  assert.equal(webFailRes.succeededCount, 0);
+  assert.equal(webFailRes.failedCount, 1);
+  assert.equal(webFailRes.results[0].ok, false);
+  assert.equal(webFailRes.results[0].error, "该章暂时无法读取。");
+
+  // 2) Non-existent target topicId must fail fast with 404 BatchImportError
+  await assert.rejects(
+    importBatchItems(
+      dir,
+      [{ url: "https://example.org/p.pdf", kind: "remote-pdf" }],
+      { topicId: "missing-topic-id" },
+      {
+        fetchPdfBytes: async (url) => ({ url, bytes: buildPdfBytes("unused"), filename: "p.pdf" }),
+      },
+    ),
+    (err: unknown) => err instanceof BatchImportError && err.status === 404,
+  );
+
+  // 3) Internal unexpected errors must be sanitized (no filesystem paths leaked)
+  const sanitizedRes = await importBatchItems(
+    dir,
+    [{ url: "https://example.org/secret.pdf", kind: "remote-pdf" }],
+    undefined,
+    {
+      fetchPdfBytes: async () => {
+        throw new Error("ENOENT: no such file or directory, open '/home/shinemo/secret/internal.pdf'");
+      },
+    },
+  );
+  assert.equal(sanitizedRes.failedCount, 1);
+  assert.ok(!sanitizedRes.results[0].error?.includes("/home/shinemo"));
+
+  // 4) Concurrent batch imports into same topic & stage preserve all docs in stage
+  const concTopic = await createLearningTopic(dir, { title: "Concurrent Stage Topic" });
+  await Promise.all([
+    importBatchItems(
+      dir,
+      [{ url: "https://example.org/conc-a.pdf", kind: "remote-pdf", title: "Conc A" }],
+      { topicId: concTopic.id, stageTitle: "并发阅读" },
+      { fetchPdfBytes: async (url) => ({ url, bytes: buildPdfBytes("Conc A body"), filename: "conc-a.pdf" }) },
+    ),
+    importBatchItems(
+      dir,
+      [{ url: "https://example.org/conc-b.pdf", kind: "remote-pdf", title: "Conc B" }],
+      { topicId: concTopic.id, stageTitle: "并发阅读" },
+      { fetchPdfBytes: async (url) => ({ url, bytes: buildPdfBytes("Conc B body"), filename: "conc-b.pdf" }) },
+    ),
+  ]);
+  const updatedConc = (await listLearningTopics(dir)).find((t) => t.id === concTopic.id);
+  const concStage = updatedConc?.stages.find((s) => s.title === "并发阅读");
+  assert.equal(concStage?.documentIds.length, 2, "concurrent batch imports into same stage must not overwrite each other");
 }
 
 const root = await mkdtemp(path.join(os.tmpdir(), "learn-agent-batch-import-"));

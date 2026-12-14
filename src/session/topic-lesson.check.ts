@@ -230,6 +230,11 @@ try {
       studyError(status),
     );
   }
+  // Out-of-bounds PDF page must reject with 404 before calling the model
+  await assert.rejects(
+    startStudy(dir, { mode: "lesson", goal, origin: { documentId: "doc-buoy", page: 99 } }, { complete }),
+    studyError(404, "资料库里找不到这一页。"),
+  );
   assert.equal(modelPrompts.length, count, "invalid requests should be rejected before calling the model");
 
   const removedTopic = await createLearningTopic(dir, { title: "开课期间删除的课题" });

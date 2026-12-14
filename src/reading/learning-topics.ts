@@ -438,24 +438,58 @@ export async function createLearningTopic(
   });
 }
 
+export async function attachDocumentsToLearningTopic(
+  dir: string,
+  topicId: string,
+  documentIds: readonly string[],
+  stageTitle?: string,
+): Promise<LearningTopic | null> {
+  const cleanTopicId = topicId.trim();
+  if (!cleanTopicId || !/^[\w-]+$/.test(cleanTopicId)) return null;
+  const cleanDocIds = unique(documentIds.map((id) => id.trim()).filter(Boolean));
+  const cleanStage = stageTitle === undefined ? "" : stageTitle.trim();
+  if (cleanStage) cleanTitle(cleanStage, "学习阶段名称");
+  return withVaultLock(dir, async () => {
+    const stored = await readTopicDefinition(dir, cleanTopicId);
+    const record = stored ?? (await deriveTopicDefinition(dir, cleanTopicId));
+    if (!record) return null;
+    let changed = !stored;
+    if (cleanDocIds.length > 0) {
+      updateTopicDocuments(record, { addDocumentIds: cleanDocIds });
+      changed = true;
+      if (cleanStage) {
+        const nextStages = (record.stages ?? []).map((stage) => ({
+          title: stage.title,
+          documentIds: [...stage.documentIds],
+        }));
+        const existingStage = nextStages.find((stage) => stage.title === cleanStage);
+        if (existingStage) {
+          for (const docId of cleanDocIds) {
+            if (!existingStage.documentIds.includes(docId)) {
+              existingStage.documentIds.push(docId);
+            }
+          }
+        } else {
+          nextStages.push({ title: cleanStage, documentIds: [...cleanDocIds] });
+        }
+        record.stages = nextStages;
+      }
+    }
+    if (changed) {
+      await writeTopicDefinition(dir, record);
+    }
+    return (await findTopic(dir, cleanTopicId)) ?? null;
+  });
+}
+
 export async function attachDocumentToLearningTopic(
   dir: string,
   topicId: string,
   documentId: string,
 ): Promise<LearningTopic | null> {
-  const cleanTopicId = topicId.trim();
   const cleanDocId = documentId.trim();
-  if (!cleanTopicId || !/^[\w-]+$/.test(cleanTopicId) || !cleanDocId) return null;
-  return withVaultLock(dir, async () => {
-    const stored = await readTopicDefinition(dir, cleanTopicId);
-    const record = stored ?? await deriveTopicDefinition(dir, cleanTopicId);
-    if (!record) return null;
-    if (!stored || !record.documentIds?.includes(cleanDocId) || record.removedDocumentIds?.includes(cleanDocId)) {
-      updateTopicDocuments(record, { addDocumentIds: [cleanDocId] });
-      await writeTopicDefinition(dir, record);
-    }
-    return (await findTopic(dir, cleanTopicId)) ?? null;
-  });
+  if (!cleanDocId) return null;
+  return attachDocumentsToLearningTopic(dir, topicId, [cleanDocId]);
 }
 
 export async function updateLearningTopic(
@@ -490,13 +524,15 @@ export async function deleteLearningTopic(
 ): Promise<{ deleted: true; id: string }> {
   validateTopicId(topicId);
   return withVaultLock(dir, async () => {
+    const existing = await findTopic(dir, topicId);
+    if (!existing) throw new TopicError(404, topicNotFound);
+    if (existing.hubPath) {
+      throw new TopicError(409, "该课题来自 Obsidian 笔记标签，请先在 Obsidian 移除「学习课题」标签。");
+    }
     try {
       await rm(topicFile(dir, topicId));
     } catch (error) {
       if (!missing(error)) throw error;
-      if ((await findTopic(dir, topicId))?.hubPath) {
-        throw new TopicError(409, "该课题来自 Obsidian 笔记标签，请先在 Obsidian 移除「学习课题」标签。");
-      }
       throw new TopicError(404, topicNotFound);
     }
     caches.delete(path.resolve(dir, "data"));

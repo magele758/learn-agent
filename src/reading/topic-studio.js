@@ -1164,7 +1164,16 @@ window.LearnTopicStudio = (() => {
             ? result.failedCount
             : batchFailed;
 
-        if (failedCount === 0) {
+        const topicWarning =
+          result && typeof result.topicWarning === "string" ? result.topicWarning.trim() : "";
+
+        if (topicWarning) {
+          setStatus(statusEl, topicWarning, "error");
+          progressNote.textContent =
+            succeededCount > 0
+              ? "已导入书架 " + succeededCount + " 篇，但未能归入目标课题。"
+              : "未能归入目标课题。";
+        } else if (failedCount === 0) {
           setStatus(statusEl, "导入完成：成功 " + succeededCount + " 篇。", "success");
           progressNote.textContent = "本次 " + succeededCount + " 篇已全部导入。";
         } else if (succeededCount > 0) {
@@ -2515,42 +2524,55 @@ window.LearnTopicStudio = (() => {
         // Footer
         const footer = el("div", "ts-drawer-footer");
         const dangerZone = el("div", "ts-danger-zone");
-        deleteRequestBtn = el("button", "ts-btn ts-btn-danger-quiet", "删除课题");
-        deleteRequestBtn.type = "button";
-        setData(deleteRequestBtn, "action", "delete-request");
+        if (state.topic && state.topic.hubPath) {
+          deleteRequestBtn = null;
+          deleteConfirmBox = null;
+          deleteConfirmBtn = null;
+          deleteCancelBtn = null;
+          const hubHint = el(
+            "span",
+            "ts-hint",
+            "此课题同步自 Obsidian「学习课题」标签，如需移除请在 Obsidian 中取消该标签。"
+          );
+          appendChildren(dangerZone, hubHint);
+        } else {
+          deleteRequestBtn = el("button", "ts-btn ts-btn-danger-quiet", "删除课题");
+          deleteRequestBtn.type = "button";
+          setData(deleteRequestBtn, "action", "delete-request");
 
-        deleteConfirmBox = el("div", "ts-delete-confirm");
-        setData(deleteConfirmBox, "role", "delete-confirm");
-        deleteConfirmBox.hidden = true;
-
-        const confirmText = el(
-          "span",
-          "ts-delete-confirm-text",
-          "确认删除该课题？书架中的原始资料不会被删除。"
-        );
-        deleteConfirmBtn = el("button", "ts-btn ts-btn-danger ts-btn-sm", "确认删除");
-        deleteConfirmBtn.type = "button";
-        setData(deleteConfirmBtn, "action", "delete-confirm");
-        deleteCancelBtn = el("button", "ts-btn ts-btn-quiet ts-btn-sm", "取消");
-        deleteCancelBtn.type = "button";
-        setData(deleteCancelBtn, "action", "delete-cancel");
-
-        deleteRequestBtn.addEventListener("click", () => {
-          if (isSubmitting || isDeleting) return;
-          deleteConfirmBox.hidden = false;
-          focusSafe(deleteConfirmBtn);
-        });
-        deleteCancelBtn.addEventListener("click", () => {
-          if (isDeleting) return;
+          deleteConfirmBox = el("div", "ts-delete-confirm");
+          setData(deleteConfirmBox, "role", "delete-confirm");
           deleteConfirmBox.hidden = true;
-          focusSafe(deleteRequestBtn);
-        });
-        deleteConfirmBtn.addEventListener("click", () => {
-          void handleDeleteConfirm();
-        });
 
-        appendChildren(deleteConfirmBox, confirmText, deleteConfirmBtn, deleteCancelBtn);
-        appendChildren(dangerZone, deleteRequestBtn, deleteConfirmBox);
+          const confirmText = el(
+            "span",
+            "ts-delete-confirm-text",
+            "确认删除该课题？书架中的原始资料不会被删除。"
+          );
+          deleteConfirmBtn = el("button", "ts-btn ts-btn-danger ts-btn-sm", "确认删除");
+          deleteConfirmBtn.type = "button";
+          setData(deleteConfirmBtn, "action", "delete-confirm");
+          deleteCancelBtn = el("button", "ts-btn ts-btn-quiet ts-btn-sm", "取消");
+          deleteCancelBtn.type = "button";
+          setData(deleteCancelBtn, "action", "delete-cancel");
+
+          deleteRequestBtn.addEventListener("click", () => {
+            if (isSubmitting || isDeleting) return;
+            deleteConfirmBox.hidden = false;
+            focusSafe(deleteConfirmBtn);
+          });
+          deleteCancelBtn.addEventListener("click", () => {
+            if (isDeleting) return;
+            deleteConfirmBox.hidden = true;
+            focusSafe(deleteRequestBtn);
+          });
+          deleteConfirmBtn.addEventListener("click", () => {
+            void handleDeleteConfirm();
+          });
+
+          appendChildren(deleteConfirmBox, confirmText, deleteConfirmBtn, deleteCancelBtn);
+          appendChildren(dangerZone, deleteRequestBtn, deleteConfirmBox);
+        }
 
         const actions = el("div", "ts-drawer-actions");
         cancelBtn = el("button", "ts-btn ts-btn-quiet", "取消");
