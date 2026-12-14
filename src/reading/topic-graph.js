@@ -229,6 +229,9 @@ window.LearnTopics = (() => {
     });
     return topicRequest;
   }
+  function invalidateTopics() {
+    topicRequest = null;
+  }
   async function forSession(host, session) {
     try {
       const topic = (await topics()).find(t => t.sessionId === session);
@@ -257,5 +260,5 @@ window.LearnTopics = (() => {
     const timer = setInterval(refresh, 12000);
     await refresh();
   }
-  return { mapUrl, noteKey, targetKey, safeHref, layout, inTopic, index, scope, review, topics, forSession, forClip };
+  return { mapUrl, noteKey, targetKey, safeHref, layout, inTopic, index, scope, review, topics, forSession, forClip, invalidateTopics };
 })();
