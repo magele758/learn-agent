@@ -282,6 +282,20 @@ try {
   const cleared = await updateLearningTopic(dir, derivedId, { sessionId: null });
   assert.equal(cleared.sessionId, undefined);
   assert.deepEqual((await listLearningTopics(dir)).filter((topic) => topic.id === derivedId), [cleared]);
+  await assert.rejects(
+    deleteLearningTopic(dir, derivedId),
+    topicError(409, "该课题由课程会话自动生成，无法直接删除。"),
+  );
+
+  // Removing the learning-topic tag in Obsidian (note still in index) must clear hubManaged and allow deletion
+  const untaggedIndex = JSON.parse(originalIndex);
+  untaggedIndex.notes[0].tags = ["oceanography"];
+  await writeFile(indexFile, JSON.stringify(untaggedIndex));
+  const afterUntag = (await listLearningTopics(dir)).find((topic) => topic.id === hub.id);
+  assert.ok(afterUntag, "local override topic remains listed until deleted");
+  assert.equal(afterUntag.hubManaged, undefined, "untagged Obsidian note must not remain hubManaged");
+  assert.deepEqual(await deleteLearningTopic(dir, hub.id), { deleted: true, id: hub.id });
+  assert.ok(!(await listLearningTopics(dir)).some((topic) => topic.id === hub.id));
 } finally {
   await rm(dir, { recursive: true, force: true });
 }

@@ -2604,4 +2604,59 @@ assert.equal(
   assert.equal(previewCalls, 2, "Retry submit must call batch preview a second time");
 }
 
+// Scenario E: Create drawer handles topicWarning (topic deleted mid-import) without passing stale topic
+{
+  fetchCalls.length = 0;
+  const created = { id: "topic-vanished", title: "中途被删课题", goal: "测试警告处理", terms: [], documentIds: [], stages: [] };
+  const savedEvents = [];
+
+  fetchHandler = async (req) => {
+    if (req.method === "POST" && req.url === "/api/learn/topics") {
+      return jsonResponse({ topic: created }, 201);
+    }
+    if (req.method === "POST" && req.url === "/api/learn/library/batch/preview") {
+      return jsonResponse({
+        items: [{ id: "v1", raw: "1706.03762", kind: "arxiv-pdf", url: "https://arxiv.org/pdf/1706.03762.pdf", arxivId: "1706.03762", title: "Attention Is All You Need" }],
+        invalid: [],
+        maxItems: 20,
+      });
+    }
+    if (req.method === "POST" && req.url === "/api/learn/library/batch/import") {
+      return jsonResponse({
+        results: [{ url: "https://arxiv.org/pdf/1706.03762.pdf", kind: "arxiv-pdf", arxivId: "1706.03762", ok: true, document: { id: "doc-v1", title: "Attention Is All You Need", pageCount: 15 } }],
+        importedDocumentIds: ["doc-v1"],
+        succeededCount: 1,
+        failedCount: 0,
+        topic: null,
+        topicWarning: "资料已导入书架，但目标课题在导入期间已被删除，未能自动归入课题。",
+      });
+    }
+    throw new Error(`Unexpected request in Scenario E: ${req.method} ${req.url}`);
+  };
+
+  const drawer = window.LearnTopicStudio.createTopicDrawer({
+    mode: "create",
+    topic: null,
+    documents: [],
+    onSaved(topic, meta) {
+      savedEvents.push({ topic, meta });
+    },
+  });
+  setFieldValue(byField(drawer.panel, "topic-title"), "中途被删课题");
+  setFieldValue(byField(drawer.panel, "paste-links"), "1706.03762");
+  byField(drawer.panel, "start-lesson").click();
+
+  findSubmitButton(drawer.panel).click();
+  await flushAsync();
+
+  const statusNode = drawer.panel.querySelector('[data-role="drawer-status"]');
+  const reportNode = drawer.panel.querySelector('[data-role="import-report"]');
+  assert.ok(statusNode.textContent.includes("已被删除"), "Drawer status must display topicWarning");
+  assert.equal(statusNode.dataset.state, "error", "topicWarning status state must be error");
+  assert.equal(reportNode.hidden, false, "Import report must remain visible for topicWarning");
+  assert.equal(savedEvents.length, 1);
+  assert.equal(savedEvents[0].topic, null, "Must NOT pass vanished topic to onSaved");
+  assert.equal(savedEvents[0].meta.startLesson, false, "Must NOT start lesson for vanished topic");
+}
+
 console.log("topic-studio ok");

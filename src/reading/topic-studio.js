@@ -1929,6 +1929,7 @@ window.LearnTopicStudio = (() => {
       let latestTopic = createdTopicDraft;
       let importedResult = null;
       let hasImportWarning = false;
+      let topicMissingAfterImport = false;
 
       if (!latestTopic) {
         try {
@@ -2029,8 +2030,18 @@ window.LearnTopicStudio = (() => {
               importedResult && typeof importedResult.succeededCount === "number"
                 ? importedResult.succeededCount
                 : previewItems.length - failedResults.length;
+            const topicWarning =
+              importedResult && typeof importedResult.topicWarning === "string"
+                ? importedResult.topicWarning.trim()
+                : "";
 
-            if (issues.length > 0) {
+            if (topicWarning) {
+              hasImportWarning = true;
+              topicMissingAfterImport = true;
+              invalidateTopicsCache();
+              renderImportReport(topicWarning, issues, true);
+              setStatus(statusEl, topicWarning, "error");
+            } else if (issues.length > 0) {
               hasImportWarning = true;
               renderImportReport(
                 "课题「" +
@@ -2086,12 +2097,16 @@ window.LearnTopicStudio = (() => {
         setStatus(statusEl, "课题「" + latestTopic.title + "」已创建。", "success");
       }
 
-      createdTopicDraft = hasImportWarning ? latestTopic : null;
+      createdTopicDraft = hasImportWarning && !topicMissingAfterImport ? latestTopic : null;
       isSubmitting = false;
       syncDrawerDisabled();
 
       if (typeof opts.onSaved === "function") {
-        opts.onSaved(latestTopic, { startLesson, importedResult });
+        if (topicMissingAfterImport) {
+          opts.onSaved(null, { startLesson: false, importedResult });
+        } else {
+          opts.onSaved(latestTopic, { startLesson, importedResult });
+        }
       }
     }
 
@@ -2524,7 +2539,7 @@ window.LearnTopicStudio = (() => {
         // Footer
         const footer = el("div", "ts-drawer-footer");
         const dangerZone = el("div", "ts-danger-zone");
-        if (state.topic && state.topic.hubPath) {
+        if (state.topic && state.topic.hubManaged) {
           deleteRequestBtn = null;
           deleteConfirmBox = null;
           deleteConfirmBtn = null;

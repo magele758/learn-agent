@@ -150,8 +150,9 @@ export function startReader(options: StartReaderOptions): Promise<ReaderServer> 
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse, options: StartReaderOptions, syncVault: ReturnType<typeof obsidianSync>): Promise<void> {
+  let pathname = "";
   try {
-    const pathname = pathnameOf(req);
+    pathname = pathnameOf(req);
     if (pathname === "/api/learn/obsidian" || pathname === "/api/learn/obsidian/scope") {
       await syncVault(req, res);
       return;
@@ -287,8 +288,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: StartR
       sendText(res, error.status, error.message);
       return;
     }
-    const pathname = pathnameOf(req);
-    if (pathname === "/api/learn/topics" || pathname.startsWith("/api/learn/topics/") || pathname.startsWith("/api/learn/library/batch/")) {
+    if (pathname === TOPICS_PATH || TOPIC_DETAIL_PATH.test(pathname) || pathname === BATCH_PREVIEW_PATH || pathname === BATCH_IMPORT_PATH) {
       sendJson(res, 500, { error: "服务暂时无法处理这个请求，请稍后重试。" });
       return;
     }

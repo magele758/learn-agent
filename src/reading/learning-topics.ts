@@ -73,6 +73,7 @@ export interface LearningTopic {
   sessionId?: string;
   vault: string;
   hubPath?: string;
+  hubManaged?: boolean;
   terms: string[];
   documentIds: string[];
   notePaths: string[];
@@ -138,6 +139,11 @@ export async function purgeScopedTopicHubs(dir: string, vault: string, allows: (
   }
   caches.delete(path.resolve(dir, "data"));
 }
+const hasTopicTag = (note: IndexNote) =>
+  note.tags.some((t) => ["学习课题", "learning-topic"].includes(t.toLowerCase()));
+const isLessonDerivedTopic = (session: { mode: string; id: string; goal: string }, topicId: string) =>
+  session.mode === "lesson" && session.id === topicId && /学习课题|研究课题/.test(session.goal);
+
 async function build(dir: string) {
   const [records, index, sessions, docs] = await Promise.all([
     definitions(dir),
@@ -158,9 +164,7 @@ async function build(dir: string) {
     }
   }
   // A tagged hub makes its existing citations and wikilinks into a new topic automatically.
-  for (const hub of index.notes.filter((n) =>
-    n.tags.some((t) => ["学习课题", "learning-topic"].includes(t.toLowerCase())),
-  )) {
+  for (const hub of index.notes.filter(hasTopicTag)) {
     if (records.some((r) => r.vault === index.vault && r.hubPath === hub.path)) continue;
     const id =
       "topic-" +
@@ -207,6 +211,7 @@ async function build(dir: string) {
   return records.map((r): LearningTopic => {
     const lesson = lessons.find((s) => s.id === r.sessionId);
     const hub = r.vault === index.vault && r.hubPath ? notes.get(r.hubPath) : undefined;
+    const hubManaged = Boolean(hub && hasTopicTag(hub));
     const removed = new Set(r.removedDocumentIds);
     const isAvailable = (id: string) => available.has(id) && !removed.has(id);
     const stages = (r.stages || [])
@@ -225,6 +230,7 @@ async function build(dir: string) {
       sessionId: lesson?.id,
       vault: hub ? index.vault : "",
       ...(hub ? { hubPath: hub.path } : {}),
+      ...(hubManaged ? { hubManaged: true } : {}),
       terms: unique([
         ...(r.terms || []),
         ...(hub?.aliases || []),
@@ -526,8 +532,12 @@ export async function deleteLearningTopic(
   return withVaultLock(dir, async () => {
     const existing = await findTopic(dir, topicId);
     if (!existing) throw new TopicError(404, topicNotFound);
-    if (existing.hubPath) {
+    if (existing.hubManaged) {
       throw new TopicError(409, "该课题来自 Obsidian 笔记标签，请先在 Obsidian 移除「学习课题」标签。");
+    }
+    const sessions = await listSessions(dir);
+    if (sessions.some((session) => isLessonDerivedTopic(session, topicId))) {
+      throw new TopicError(409, "该课题由课程会话自动生成，无法直接删除。");
     }
     try {
       await rm(topicFile(dir, topicId));
