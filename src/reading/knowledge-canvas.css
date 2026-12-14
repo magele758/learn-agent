@@ -61,12 +61,28 @@ body[data-tab="knowledge"] main { max-width: 1720px; }
 .vault-pop { right: 0; width: min(345px, calc(100vw - 30px)); padding: 16px; }
 
 .topic-scope-bar { margin: 0; min-height: 53px; font-size: 13px; }
-.topic-scope-bar label { color: var(--muted); font-size: 12px; }
+.topic-scope-bar label { color: var(--muted); font-size: 12px; flex: 0 0 auto; }
 .topic-scope-bar select {
-  min-width: 0; max-width: min(100%, 340px); padding: 4px 4px 4px 0; cursor: pointer;
+  min-width: min(100%, 9rem); max-width: min(100%, 340px); padding: 4px 4px 4px 0; cursor: pointer;
   color: var(--ink); font: 600 14px/1.5 var(--sans); border: 0; background: transparent;
 }
-.topic-scope-bar > a:first-of-type { margin-left: auto; }
+.topic-scope-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+  gap: 4px 14px; margin-left: auto; max-width: 100%; min-width: 0;
+}
+.topic-scope-actions .text-link { white-space: nowrap; }
+.topic-scope-actions button.quiet {
+  border: 0; border-bottom: 1px solid transparent; border-radius: 0; background: transparent;
+  box-shadow: none; color: var(--ink); min-height: 32px; padding: 4px 0;
+  font: 550 13px/1.4 var(--sans); white-space: nowrap;
+}
+.topic-scope-actions button.quiet:hover:not(:disabled) { color: #8a3f2b; border-bottom-color: currentColor; }
+.topic-scope-actions button:disabled { opacity: .55; cursor: default; }
+.topic-scope-status {
+  flex: 1 0 100%; margin: 0; color: #8a3f2b; font-size: 12px; line-height: 1.45; text-align: right;
+}
+.topic-scope-status[hidden] { display: none; }
+.topic-directory-empty { margin: 8px 0 2px; }
 .topic-summary { order: 1; width: 100%; }
 .topic-summary:not([hidden]) { margin: -8px 0 10px; }
 .topic-resources { color: var(--muted); font-size: 12px; }
@@ -209,6 +225,8 @@ body[data-tab="knowledge"] main { max-width: 1720px; }
   .atlas-inspector { border-left: 0; border-top: 1px solid var(--line); max-height: none; }
   .topic-scope-bar { gap: 3px 8px; padding: 6px 0; }
   .topic-scope-bar select { max-width: 65vw; }
+  .topic-scope-actions { margin-left: 0; flex-basis: 100%; justify-content: flex-start; }
+  .topic-scope-status { text-align: left; }
   .topic-summary:not([hidden]) { margin: 1px 0 0; }
   .atlas-footer { padding: 6px 9px; }
   .atlas-count { flex: 1 1 100%; }

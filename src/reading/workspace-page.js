@@ -403,7 +403,7 @@ function deskDocumentName(title) {
 // Show one connected neighborhood; every line corresponds to a cited relation in the topic.
 function deskRelationFigure(topic, sources) {
   const adjacency = new Map();
-  for (const edge of topic.connections) {
+  for (const edge of topic.connections || []) {
     if (!sources.has(edge.fromDocumentId) || !sources.has(edge.toDocumentId) || edge.fromDocumentId === edge.toDocumentId) continue;
     for (const [id, other] of [[edge.fromDocumentId, edge.toDocumentId], [edge.toDocumentId, edge.fromDocumentId]]) {
       if (!adjacency.has(id)) adjacency.set(id, new Map());
@@ -487,12 +487,29 @@ function deskRelationFigure(topic, sources) {
   resize.observe(map);
   return figure;
 }
-function deskMaterials(docs, topic) {
+function deskMaterials(docs, topic, onAddMaterials) {
   const section = element("section", "desk-materials");
   section.append(sectionHead(topic ? "课题资料" : "最近资料", textLink("资料库", tabUrl("library"))));
   const stages = new Map();
-  for (const stage of topic?.stages || []) for (const id of stage.documentIds) stages.set(id, stage.title);
-  const entries = topic ? topic.documentIds.map(id => docs.get(id)).filter(Boolean) : [...docs.values()];
+  const orderedTopicDocIds = [];
+  const seenDocIds = new Set();
+  for (const stage of topic?.stages || []) {
+    const stageTitle = typeof stage?.title === "string" ? stage.title.trim() : "";
+    for (const id of stage?.documentIds || []) {
+      if (stageTitle && !stages.has(id)) stages.set(id, stageTitle);
+      if (!seenDocIds.has(id)) {
+        seenDocIds.add(id);
+        orderedTopicDocIds.push(id);
+      }
+    }
+  }
+  for (const id of topic?.documentIds || []) {
+    if (!seenDocIds.has(id)) {
+      seenDocIds.add(id);
+      orderedTopicDocIds.push(id);
+    }
+  }
+  const entries = topic ? orderedTopicDocIds.map(id => docs.get(id)).filter(Boolean) : [...docs.values()];
   const list = element("ul", "desk-material-list");
   for (const doc of (topic ? entries : entries.slice(0, 5))) {
     const web = doc.kind === "web";
@@ -505,12 +522,29 @@ function deskMaterials(docs, topic) {
       } catch {}
     }
     const row = link("", documentReaderUrl(doc.id, page));
-    const meta = page ? "第 " + page + (web ? " 章" : " 页") : stages.get(doc.id) || (web ? "网页" : md ? "Markdown" : "PDF");
-    row.append(element("span", "desk-doc-name", doc.title), element("small", "desk-doc-meta", meta), icon("diagonal"));
+    const stageTitle = stages.get(doc.id);
+    const metaNode = element("small", "desk-doc-meta");
+    if (stageTitle) {
+      metaNode.append(element("span", "desk-stage-tag", stageTitle));
+      if (page) {
+        metaNode.append(element("span", "desk-doc-progress", "第 " + page + (web ? " 章" : " 页")));
+      }
+    } else {
+      metaNode.textContent = page ? "第 " + page + (web ? " 章" : " 页") : (web ? "网页" : md ? "Markdown" : "PDF");
+    }
+    row.append(element("span", "desk-doc-name", doc.title), metaNode, icon("diagonal"));
     const item = h("li"); item.append(row); list.append(item);
   }
   if (entries.length) section.append(list);
-  else section.append(element("p", "desk-empty", topic ? "这门课题还没有关联资料。" : "资料库中还没有文档。"));
+  else if (topic && typeof onAddMaterials === "function") {
+    const emptyBox = element("div", "desk-empty-box");
+    const addBtn = button("粘贴 arXiv / 添加资料", () => onAddMaterials(topic), true);
+    addBtn.classList.add("desk-empty-action");
+    emptyBox.append(element("p", "desk-empty", "这门课题还没有关联资料。"), addBtn);
+    section.append(emptyBox);
+  } else {
+    section.append(element("p", "desk-empty", topic ? "这门课题还没有关联资料。" : "资料库中还没有文档。"));
+  }
   return section;
 }
 function deskClipping(clip) {
@@ -521,7 +555,7 @@ function deskClipping(clip) {
     return section;
   }
   const date = new Date(clip.createdAt);
-  const origin = URL.parse(clip.url)?.hostname || "";
+  const origin = safeHostname(clip.url);
   const metadata = [origin, Number.isFinite(date.getTime()) && date.toLocaleDateString("zh-CN",{month:"short",day:"numeric"})].filter(Boolean);
   section.append(element("small", "desk-doc-meta", metadata.join(" / ")));
   section.append(link(clip.title, clipReaderUrl(clip.id), "desk-clip-title"));
@@ -534,11 +568,156 @@ function deskClipping(clip) {
   return section;
 }
 async function showDesk() {
+  const initialQuery = new URLSearchParams(location.search);
+  const initialHadTopicParam = initialQuery.has("topic");
+  let selectedTopicId = initialQuery.get("topic") || null;
+  let pendingOpenCreate = initialQuery.get("createTopic") === "1";
+  let pendingOpenEdit = initialQuery.get("editTopic") === "1";
+
+  const studio = window.LearnTopicStudio;
   const toolbar = element("div", "desk-bar");
+  const barLeft = element("div", "desk-bar-left");
   const context = element("span", "desk-current-label", "当前学习");
+  const topicSelect = element("select", "desk-topic-select");
+  topicSelect.setAttribute("aria-label", "切换学习课题");
+  topicSelect.hidden = true;
+  barLeft.append(context, topicSelect);
+
+  const barActions = element("div", "desk-bar-actions");
   const goal = renderGoal();
+  let drawer = null;
+  let batchPanel = null;
+  let drawerMode = null;
+  let latestCourses = [];
+  let latestDocs = new Map();
+  let currentTopic = null;
+
+  function syncDeskUrl(nextTopicId, clearOneShot) {
+    try {
+      const url = new URL(location.href);
+      if (nextTopicId) url.searchParams.set("topic", nextTopicId);
+      else url.searchParams.delete("topic");
+      if (clearOneShot) {
+        url.searchParams.delete("createTopic");
+        url.searchParams.delete("editTopic");
+      }
+      const next = url.pathname + url.search + url.hash;
+      const current = location.pathname + location.search + location.hash;
+      if (next !== current) history.replaceState(null, "", next);
+    } catch {}
+  }
+
+  function closeGoal() {
+    goal.section.hidden = true;
+    newCourse.setAttribute("aria-expanded", "false");
+  }
+
+  function closeDrawer() {
+    drawerMode = null;
+    if (drawer) drawer.panel.hidden = true;
+    if (newTopicBtn) newTopicBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function openDrawer(mode, topicToEdit) {
+    if (!drawer) return;
+    closeGoal();
+    batchPanel?.close();
+    drawerMode = mode;
+    drawer.update({
+      mode,
+      topic: mode === "edit" ? topicToEdit || currentTopic : null,
+      documents: [...latestDocs.values()],
+    });
+    drawer.panel.hidden = false;
+    if (newTopicBtn) newTopicBtn.setAttribute("aria-expanded", String(mode === "create"));
+    drawer.focus();
+    drawer.panel.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function openBatchImport(topicId) {
+    if (!batchPanel) return;
+    closeGoal();
+    closeDrawer();
+    batchPanel.setTopics(latestCourses);
+    batchPanel.open(topicId !== undefined ? topicId : (currentTopic?.id || ""));
+    batchPanel.section.scrollIntoView?.({ block: "nearest" });
+  }
+
+  let newTopicBtn = null;
+  if (studio && typeof studio.createTopicDrawer === "function") {
+    drawer = studio.createTopicDrawer({
+      mode: "create",
+      topic: null,
+      documents: [],
+      onSaved: async function (savedTopic, meta) {
+        window.LearnTopics?.invalidateTopics?.();
+        if (savedTopic && savedTopic.id) {
+          selectedTopicId = savedTopic.id;
+          syncDeskUrl(selectedTopicId, true);
+        }
+        if (meta && meta.startLesson && savedTopic) {
+          closeDrawer();
+          await startTopicLesson(savedTopic);
+          if (body.isConnected) await refresh();
+          return;
+        }
+        const reportEl = drawer.panel.querySelector?.('[data-role="import-report"]');
+        const hasImportWarning = Boolean(reportEl && !reportEl.hidden);
+        if (!hasImportWarning) closeDrawer();
+        await refresh();
+      },
+      onDeleted: async function (deletedTopicId) {
+        window.LearnTopics?.invalidateTopics?.();
+        closeDrawer();
+        if (selectedTopicId === deletedTopicId) {
+          const nextTopic = latestCourses.find(t => t.id !== deletedTopicId);
+          selectedTopicId = nextTopic ? nextTopic.id : null;
+        }
+        syncDeskUrl(selectedTopicId, true);
+        await refresh();
+      },
+      onClose: function () {
+        closeDrawer();
+      },
+    });
+    drawer.panel.id = drawer.panel.id || "desk-topic-drawer";
+    drawer.panel.hidden = true;
+
+    newTopicBtn = button("+ 新建课题", () => {
+      if (drawer && !drawer.panel.hidden && drawerMode === "create") closeDrawer();
+      else openDrawer("create");
+    }, true);
+    newTopicBtn.classList.add("desk-new-topic");
+    newTopicBtn.setAttribute("aria-controls", drawer.panel.id);
+    newTopicBtn.setAttribute("aria-expanded", "false");
+    barActions.append(newTopicBtn);
+  }
+
+  if (studio && typeof studio.createBatchImportPanel === "function") {
+    batchPanel = studio.createBatchImportPanel({
+      topics: [],
+      defaultTopicId: selectedTopicId || "",
+      buttonLabel: "批量粘贴 / arXiv",
+      onImported: async function (result) {
+        window.LearnTopics?.invalidateTopics?.();
+        if (result && result.topic && result.topic.id) {
+          selectedTopicId = result.topic.id;
+          syncDeskUrl(selectedTopicId, true);
+        }
+        await refresh();
+      },
+      onStartTopicLesson: function (topic) {
+        void startTopicLesson(topic);
+      },
+    });
+  }
+
   const newCourse = button("新建课程", () => {
     const open = goal.section.hidden;
+    if (open) {
+      closeDrawer();
+      batchPanel?.close();
+    }
     goal.section.hidden = !open;
     newCourse.setAttribute("aria-expanded", String(open));
     if (open) goal.field.focus();
@@ -548,16 +727,33 @@ async function showDesk() {
   const openGoal = Boolean(targetId || originChapter || location.hash === "#goal");
   goal.section.hidden = !openGoal;
   newCourse.setAttribute("aria-expanded", String(openGoal));
-  toolbar.append(context, newCourse);
+  barActions.append(newCourse);
+  toolbar.append(barLeft, barActions);
+
+  topicSelect.addEventListener("change", () => {
+    const nextId = topicSelect.value || null;
+    if (nextId === selectedTopicId) return;
+    selectedTopicId = nextId;
+    syncDeskUrl(selectedTopicId, true);
+    if (drawer && !drawer.panel.hidden && drawerMode === "edit") closeDrawer();
+    void refresh();
+  });
+
+  const deskFeedback = element("p", "note desk-feedback");
+  deskFeedback.setAttribute("role", "status");
   const body = element("div", "desk-content");
   body.append(waitLine());
-  desk.append(toolbar, goal.section, body);
+  desk.append(toolbar, deskFeedback, goal.section);
+  if (drawer) desk.append(drawer.panel);
+  if (batchPanel) desk.append(batchPanel.section);
+  desk.append(body);
   if (openGoal) goal.field.focus();
   if (targetId) readData("/api/learn/graph").then(graph => {
     if (goal.field.isConnected) setTarget(goal, graph);
   }).catch(() => { if (goal.field.isConnected) showNote("命题未能加载，请刷新重试。"); });
 
   let revision = 0;
+  let initialSynced = false;
   async function refresh() {
     const request = ++revision;
     const [[sessions, topics, library, clips], queue] = await Promise.all([
@@ -572,9 +768,52 @@ async function showDesk() {
     const rows = sessions.value || [];
     const courses = topics.value?.topics || [];
     const docs = new Map((library.value?.documents || []).map(doc => [doc.id, doc]));
+    latestCourses = courses;
+    latestDocs = docs;
+    batchPanel?.setTopics(courses);
+
     const active = rows.find(r => !r.completed);
-    const topic = active ? courses.find(t => t.sessionId === active.id) : courses[0];
-    const lesson = active || rows.find(r => r.id === topic?.sessionId);
+    const activeTopic = active ? courses.find(t => t.sessionId === active.id) : null;
+    const matchedSelected = selectedTopicId ? courses.find(t => t.id === selectedTopicId) : null;
+    const topic = matchedSelected || (active ? activeTopic : courses[0]) || null;
+    currentTopic = topic;
+
+    if (selectedTopicId && !matchedSelected) {
+      selectedTopicId = topic ? topic.id : null;
+      if (initialHadTopicParam || initialSynced) syncDeskUrl(selectedTopicId, false);
+    } else if (!selectedTopicId && topic) {
+      selectedTopicId = topic.id;
+    }
+    initialSynced = true;
+
+    if (courses.length) {
+      topicSelect.hidden = false;
+      topicSelect.replaceChildren();
+      if (active && !activeTopic) {
+        const standaloneOption = h("option", "进行中的课程：" + (active.title || "当前课程"));
+        standaloneOption.value = "";
+        if (!topic) standaloneOption.selected = true;
+        topicSelect.append(standaloneOption);
+      }
+      for (const course of courses) {
+        const option = h("option", course.title || course.id);
+        option.value = course.id;
+        if (topic && course.id === topic.id) option.selected = true;
+        topicSelect.append(option);
+      }
+      topicSelect.value = topic ? topic.id : "";
+    } else {
+      topicSelect.hidden = true;
+      topicSelect.replaceChildren();
+    }
+
+    const lesson = topic
+      ? (rows.find(r => r.id === topic.sessionId) ||
+          (topic.sessionId && sessions.status !== "fulfilled"
+            ? { id: topic.sessionId, title: topic.title, completed: false }
+            : null))
+      : (active || null);
+
     const spread = element("section", "desk-spread");
     const story = element("div", "desk-story");
     const title = topic?.title || lesson?.title;
@@ -586,25 +825,76 @@ async function showDesk() {
       const description = topic.goal.startsWith(topic.title) ? topic.goal.slice(topic.title.length).replace(/^[\s:：—-]+/, "") : topic.goal;
       if (description) story.append(element("p", "desk-brief", description));
     }
+
     const actions = element("div", "desk-actions");
     if (lesson) {
       const resume = link(lesson.completed ? "回顾课程" : "继续学习", "/learn?session=" + encodeURIComponent(lesson.id), "button desk-primary");
       resume.append(icon("arrow"));
       actions.append(resume);
-    } else if (topic) actions.append(textLink("打开课题图谱", window.LearnTopics.mapUrl(topic.id)));
-    else if (!docs.size && sessions.status === "fulfilled") {
-      goal.section.hidden = false;
-      newCourse.setAttribute("aria-expanded","true");
+      if (topic && phaseNames[lesson.kind]) {
+        actions.append(element("span", "desk-session-step", phaseNames[lesson.kind]));
+      }
+      if (topic) {
+        const secondary = element("div", "desk-secondary-actions");
+        if (batchPanel) {
+          const addMat = button("添加资料", () => openBatchImport(topic.id), true);
+          addMat.classList.add("desk-action-quiet");
+          secondary.append(addMat);
+        }
+        if (drawer) {
+          const editBtn = button("整理课题", () => openDrawer("edit", topic), true);
+          editBtn.classList.add("desk-action-quiet");
+          secondary.append(editBtn);
+        }
+        secondary.append(textLink("课题图谱", window.LearnTopics.mapUrl(topic.id)));
+        actions.append(secondary);
+      }
+    } else if (topic) {
+      const startBtn = element("button", "desk-primary", "开始课题学习 →");
+      startBtn.type = "button";
+      startBtn.addEventListener("click", () => { void startTopicLesson(topic); });
+      actions.append(startBtn);
+      const secondary = element("div", "desk-secondary-actions");
+      if (batchPanel) {
+        const addMat = button("添加资料", () => openBatchImport(topic.id), true);
+        addMat.classList.add("desk-action-quiet");
+        secondary.append(addMat);
+      }
+      if (drawer) {
+        const editBtn = button("整理课题", () => openDrawer("edit", topic), true);
+        editBtn.classList.add("desk-action-quiet");
+        secondary.append(editBtn);
+      }
+      secondary.append(textLink("打开课题图谱", window.LearnTopics.mapUrl(topic.id)));
+      actions.append(secondary);
+    } else {
+      if (drawer) {
+        const createPrimary = element("button", "desk-primary", "+ 新建学习课题");
+        createPrimary.type = "button";
+        createPrimary.addEventListener("click", () => openDrawer("create"));
+        actions.append(createPrimary);
+      }
+      if (batchPanel) {
+        const secondary = element("div", "desk-secondary-actions");
+        const importCta = button("去批量导入论文", () => openBatchImport(""), true);
+        importCta.classList.add("desk-action-quiet");
+        secondary.append(importCta);
+        actions.append(secondary);
+      }
+      if (!docs.size && sessions.status === "fulfilled" && !pendingOpenCreate && (!drawer || drawer.panel.hidden) && (!batchPanel || batchPanel.section.hidden)) {
+        goal.section.hidden = false;
+        newCourse.setAttribute("aria-expanded", "true");
+      }
     }
-    if (topic && lesson) actions.append(element("span", "desk-session-step", phaseNames[lesson.kind] || ""));
     if (actions.childElementCount) story.append(actions);
     spread.append(story);
     const map = topic && deskRelationFigure(topic, docs);
     if (map) spread.append(map);
-    else if (topic && lesson) story.append(textLink("课题图谱", window.LearnTopics.mapUrl(topic.id)));
     spread.classList.toggle("has-diagram", Boolean(map));
     const lower = element("div", "desk-lower");
-    if (library.status === "fulfilled") lower.append(deskMaterials(docs, topic));
+    if (library.status === "fulfilled") {
+      lower.append(deskMaterials(docs, topic, batchPanel ? (targetTopic => openBatchImport(targetTopic.id)) : null));
+    }
     if (clips.status === "fulfilled") lower.append(deskClipping(clips.value.clips[0]));
     body.replaceChildren(spread);
     const review = reviewStrip(queue);
@@ -614,6 +904,17 @@ async function showDesk() {
       const notice = element("div", "desk-load-note", "部分内容未能读取。");
       notice.append(button("重新加载", refresh, true));
       body.append(notice);
+    }
+
+    if (pendingOpenCreate) {
+      pendingOpenCreate = false;
+      pendingOpenEdit = false;
+      syncDeskUrl(initialHadTopicParam ? selectedTopicId : null, true);
+      if (drawer) openDrawer("create");
+    } else if (pendingOpenEdit) {
+      pendingOpenEdit = false;
+      syncDeskUrl(topic ? topic.id : (initialHadTopicParam ? selectedTopicId : null), true);
+      if (drawer && topic) openDrawer("edit", topic);
     }
   }
   body.addEventListener("refresh-desk-scope", () => {
@@ -738,12 +1039,29 @@ async function showHistory() {
   }
   await load();
 }
+function safeHostname(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  try {
+    return new URL(raw).hostname;
+  } catch {
+    return "";
+  }
+}
 async function startLesson(goal) {
   var body = { mode: "lesson", goal: goal };
   if (targetId) body.targetId = targetId;
   if (originDoc && Number.isInteger(originPage) && originPage >= 1)
     body.origin = { documentId: originDoc, page: originPage };
   await startSession(body);
+}
+async function startTopicLesson(topic) {
+  if (!topic || !topic.id) return;
+  window.LearnTopics?.invalidateTopics?.();
+  await startSession({
+    mode: "lesson",
+    goal: topic.goal || topic.title,
+    topicId: topic.id,
+  });
 }
 async function startPractice(ids) {
   if (ids.length) await startSession({ mode: "practice", propositionIds: ids.slice() });
@@ -753,6 +1071,7 @@ async function startSession(body) {
   var response = await post("/api/learn/sessions", body);
   if (!response || !entry?.isConnected) return;
   if (!response.ok || !response.payload) return showNote(response.text || "创建失败，请重试。");
+  if (body && body.topicId) window.LearnTopics?.invalidateTopics?.();
   history.pushState(null, "", "/learn?session=" + encodeURIComponent(response.payload.id));
   renderView(response.payload);
   void refreshRailSessions();
@@ -1308,6 +1627,26 @@ async function showLibrary() {
     await showClipShelf(list, search, count);
     return;
   }
+  var deepBatch = query.get("batch") === "1";
+  var deepTopicId = query.get("topic") || "";
+  var deepBatchHandled = false;
+  var batchPanel = window.LearnTopicStudio?.createBatchImportPanel?.({
+    topics: [],
+    defaultTopicId: deepTopicId,
+    buttonLabel: "批量粘贴 / arXiv",
+    onImported: async function (result) {
+      window.LearnTopics?.invalidateTopics?.();
+      if (result && result.succeededCount > 0) search.input.value = "";
+      await load();
+    },
+    onStartTopicLesson: function (topic) {
+      void startTopicLesson(topic);
+    },
+  }) || null;
+  if (batchPanel) {
+    batchPanel.toggle.classList.remove("quiet");
+    batchPanel.toggle.classList.add("catalog-batch-primary");
+  }
   var upload = button(
     "导入 PDF",
     function () {
@@ -1319,6 +1658,7 @@ async function showLibrary() {
   var picker = h("input");
   picker.type = "file";
   picker.accept = ".pdf,application/pdf";
+  picker.multiple = true;
   picker.hidden = true;
   var uploadMd = button(
     "导入 Markdown",
@@ -1331,6 +1671,7 @@ async function showLibrary() {
   var mdPicker = h("input");
   mdPicker.type = "file";
   mdPicker.accept = ".md,.markdown,text/markdown,text/plain";
+  mdPicker.multiple = true;
   mdPicker.hidden = true;
   var website = websiteImport(async function (result, requestedCount) {
     var doc = result.document;
@@ -1356,29 +1697,65 @@ async function showLibrary() {
     }
     await load();
   });
+  website.toggle.classList.add("quiet");
   var imports = element("div", "catalog-imports");
+  if (batchPanel) imports.append(batchPanel.toggle);
   imports.append(website.toggle, upload, uploadMd);
   header.append(imports, picker, mdPicker);
-  var feedback = element("div", "form-status library-feedback");
+  var feedback = element("div", "form-status library-feedback note");
   feedback.setAttribute("role", "status");
+  if (batchPanel) desk.append(batchPanel.section);
   desk.append(website.section, feedback, toolbar, list);
   var documents = [];
+  var topics = [];
+  var docTopicsMap = new Map();
+  var loadRevision = 0;
+  function rebuildDocTopicsMap() {
+    docTopicsMap = new Map();
+    for (var topicItem of topics) {
+      if (!topicItem || !topicItem.id || !Array.isArray(topicItem.documentIds)) continue;
+      for (var docId of topicItem.documentIds) {
+        if (!docTopicsMap.has(docId)) docTopicsMap.set(docId, []);
+        docTopicsMap.get(docId).push(topicItem);
+      }
+    }
+  }
   async function load() {
-    try {
-      documents = (await readData("/api/learn/library")).documents;
-      if (list.isConnected) render();
-    } catch {
+    var req = ++loadRevision;
+    var [libRes, topicRes] = await Promise.allSettled([
+      readData("/api/learn/library"),
+      readData("/api/learn/topics"),
+    ]);
+    if (!list.isConnected || req !== loadRevision) return;
+    if (libRes.status === "rejected") {
       loadFailure(list, load);
+      return;
+    }
+    documents = libRes.value?.documents || [];
+    if (topicRes.status === "fulfilled") {
+      topics = topicRes.value?.topics || [];
+      rebuildDocTopicsMap();
+      batchPanel?.setTopics(topics);
+    }
+    render();
+    if (deepBatch && !deepBatchHandled && batchPanel) {
+      deepBatchHandled = true;
+      batchPanel.open(deepTopicId || undefined);
     }
   }
   function render() {
     list.replaceChildren();
     var needle = search.input.value.trim().toLowerCase();
     var found = documents.filter(function (d) {
+      if (!needle) return true;
+      var belongingTopics = docTopicsMap.get(d.id) || [];
       return (
         d.title.toLowerCase().includes(needle) ||
         (d.sourceUrl || "").toLowerCase().includes(needle) ||
-        (d.sourceName || "").toLowerCase().includes(needle)
+        (d.sourceName || "").toLowerCase().includes(needle) ||
+        belongingTopics.some(function (t) {
+          return (t.title || "").toLowerCase().includes(needle);
+        })
       );
     });
     count.textContent = needle ? found.length + " / " + documents.length : String(documents.length);
@@ -1394,7 +1771,7 @@ async function showLibrary() {
       var node = link("", documentReaderUrl(doc.id), "catalog-entry");
       var data = element("div", "catalog-book");
       var originLabel = isWeb
-        ? new URL(doc.sourceUrl).hostname
+        ? safeHostname(doc.sourceUrl) || doc.sourceUrl || "网页文档"
         : isMd
           ? "Markdown · " + (doc.sourceName || "文档")
           : "PDF 文档";
@@ -1405,7 +1782,18 @@ async function showLibrary() {
             ? doc.headingCount + " 节"
             : "Markdown"
           : doc.pageCount + " 页";
-      data.append(h("strong", doc.title), h("small", originLabel));
+      var metaLine = element("div", "catalog-book-meta");
+      metaLine.append(h("small", originLabel));
+      var docTopics = docTopicsMap.get(doc.id) || [];
+      if (docTopics.length) {
+        for (var topicTag of docTopics.slice(0, 3)) {
+          metaLine.append(element("span", "catalog-topic-tag", topicTag.title || topicTag.id));
+        }
+        if (docTopics.length > 3) {
+          metaLine.append(element("span", "catalog-topic-tag catalog-topic-more", "+" + (docTopics.length - 3)));
+        }
+      }
+      data.append(h("strong", doc.title), metaLine);
       var annotations = element("span", "catalog-annotations", doc.annotationCount + " 条批注");
       node.append(data, element("span", "catalog-extent", extentLabel), annotations);
       list.append(node);
@@ -1420,81 +1808,145 @@ async function showLibrary() {
       );
   }
   search.input.oninput = render;
-  picker.onchange = async function () {
-    var file = picker.files[0];
-    if (!file) return;
-    picker.value = "";
-    if (file.size > 32 * 1024 * 1024) {
-      feedback.textContent = "请选择 32 MiB 以内的 PDF。";
+  async function uploadSelectedFiles(fileList, kind) {
+    var files = Array.from(fileList || []);
+    if (!files.length) return;
+    var isMdKind = kind === "markdown";
+    var maxBytes = isMdKind ? 8 * 1024 * 1024 : 32 * 1024 * 1024;
+    var contentType = isMdKind ? "text/markdown; charset=utf-8" : "application/pdf";
+    function validateFile(file, isBatch) {
+      if (isMdKind && !/\.(?:md|markdown)$/i.test(file.name)) {
+        return isBatch ? "不是 .md / .markdown 文件" : "请选择 .md 或 .markdown 文件。";
+      }
+      if (file.size > maxBytes) {
+        return isBatch
+          ? "超过 " + (isMdKind ? "8 MiB" : "32 MiB") + " 限制"
+          : "请选择 " + (isMdKind ? "8 MiB 以内的 Markdown 文件。" : "32 MiB 以内的 PDF。");
+      }
+      return "";
+    }
+    if (files.length === 1) {
+      var single = files[0];
+      var singleError = validateFile(single, false);
+      if (singleError) {
+        feedback.textContent = singleError;
+        return;
+      }
+      upload.disabled = true;
+      uploadMd.disabled = true;
+      feedback.textContent = "正在导入并解析「" + single.name + "」…";
+      try {
+        var response = await readJson(
+          await fetch("/api/learn/library?name=" + encodeURIComponent(single.name), {
+            method: "POST",
+            headers: { "Content-Type": contentType },
+            body: single,
+          }),
+        );
+        if (!list.isConnected) return;
+        if (!response.ok || !response.payload?.document) {
+          throw new Error(response.payload?.error || response.payload?.message || response.text || "导入失败，请重试。");
+        }
+        search.input.value = "";
+        feedback.replaceChildren(
+          h(
+            "span",
+            response.payload.alreadyImported
+              ? (isMdKind ? "这份 Markdown 文档已在书架中。" : "这份资料已在书架中。")
+              : "已导入「" + response.payload.document.title + "」。",
+          ),
+          textLink("打开阅读", documentReaderUrl(response.payload.document.id)),
+        );
+        await load();
+      } catch (error) {
+        if (list.isConnected) {
+          feedback.textContent = error instanceof TypeError ? "连接失败，请重新导入。" : error.message;
+        }
+      } finally {
+        upload.disabled = false;
+        uploadMd.disabled = false;
+      }
       return;
     }
+
     upload.disabled = true;
-    feedback.textContent = "正在导入并解析「" + file.name + "」…";
+    uploadMd.disabled = true;
+    var imported = [];
+    var existed = [];
+    var failed = [];
     try {
-      var response = await readJson(
-        await fetch("/api/learn/library?name=" + encodeURIComponent(file.name), {
-          method: "POST",
-          headers: { "Content-Type": "application/pdf" },
-          body: file,
-        }),
-      );
-      if (!response.ok || !response.payload?.document) throw new Error(response.text || "导入失败，请重试。");
-      search.input.value = "";
+      for (var i = 0; i < files.length; i += 1) {
+        if (!list.isConnected) return;
+        var file = files[i];
+        feedback.textContent = "正在导入 (" + (i + 1) + " / " + files.length + ")… " + file.name;
+        var validationError = validateFile(file, true);
+        if (validationError) {
+          failed.push({ name: file.name, reason: validationError });
+          continue;
+        }
+        try {
+          var res = await readJson(
+            await fetch("/api/learn/library?name=" + encodeURIComponent(file.name), {
+              method: "POST",
+              headers: { "Content-Type": contentType },
+              body: file,
+            }),
+          );
+          if (!res.ok || !res.payload?.document) {
+            failed.push({
+              name: file.name,
+              reason: res.payload?.error || res.payload?.message || res.text || "导入失败",
+            });
+          } else if (res.payload.alreadyImported) {
+            existed.push(res.payload.document);
+          } else {
+            imported.push(res.payload.document);
+          }
+        } catch (err) {
+          failed.push({
+            name: file.name,
+            reason: err instanceof TypeError ? "连接失败" : (err?.message || "导入失败"),
+          });
+        }
+      }
+      if (!list.isConnected) return;
+      var parts = [];
+      if (imported.length) parts.push("成功 " + imported.length + " 份");
+      if (existed.length) parts.push("已存在 " + existed.length + " 份");
+      if (failed.length) parts.push("失败 " + failed.length + " 份");
       feedback.replaceChildren(
-        h(
-          "span",
-          response.payload.alreadyImported
-            ? "这份资料已在书架中。"
-            : "已导入「" + response.payload.document.title + "」。",
-        ),
-        textLink("打开阅读", documentReaderUrl(response.payload.document.id)),
+        h("span", "批量上传完成（共 " + files.length + " 份）：" + (parts.join("、") || "未导入文件") + "。"),
       );
+      if (imported.length + existed.length === 1) {
+        var onlyDoc = imported[0] || existed[0];
+        feedback.append(textLink("打开阅读", documentReaderUrl(onlyDoc.id)));
+      }
+      if (failed.length) {
+        var failDetail = h("details");
+        failDetail.append(h("summary", "查看失败文件（" + failed.length + "）"));
+        var failList = h("ul");
+        for (var failItem of failed) {
+          failList.append(h("li", failItem.name + " · " + failItem.reason));
+        }
+        failDetail.append(failList);
+        feedback.append(failDetail);
+      }
+      if (imported.length) search.input.value = "";
       await load();
-    } catch (error) {
-      feedback.textContent = error instanceof TypeError ? "连接失败，请重新导入。" : error.message;
     } finally {
       upload.disabled = false;
-    }
-  };
-  mdPicker.onchange = async function () {
-    var file = mdPicker.files[0];
-    if (!file) return;
-    mdPicker.value = "";
-    if (!/\.(?:md|markdown)$/i.test(file.name)) {
-      feedback.textContent = "请选择 .md 或 .markdown 文件。";
-      return;
-    }
-    if (file.size > 8 * 1024 * 1024) {
-      feedback.textContent = "请选择 8 MiB 以内的 Markdown 文件。";
-      return;
-    }
-    uploadMd.disabled = true;
-    feedback.textContent = "正在导入并解析「" + file.name + "」…";
-    try {
-      var response = await readJson(
-        await fetch("/api/learn/library?name=" + encodeURIComponent(file.name), {
-          method: "POST",
-          headers: { "Content-Type": "text/markdown; charset=utf-8" },
-          body: file,
-        }),
-      );
-      if (!response.ok || !response.payload?.document) throw new Error(response.text || "导入失败，请重试。");
-      search.input.value = "";
-      feedback.replaceChildren(
-        h(
-          "span",
-          response.payload.alreadyImported
-            ? "这份 Markdown 文档已在书架中。"
-            : "已导入「" + response.payload.document.title + "」。",
-        ),
-        textLink("打开阅读", documentReaderUrl(response.payload.document.id)),
-      );
-      await load();
-    } catch (error) {
-      feedback.textContent = error instanceof TypeError ? "连接失败，请重新导入。" : error.message;
-    } finally {
       uploadMd.disabled = false;
     }
+  }
+  picker.onchange = function () {
+    var chosen = Array.from(picker.files || []);
+    picker.value = "";
+    void uploadSelectedFiles(chosen, "pdf");
+  };
+  mdPicker.onchange = function () {
+    var chosen = Array.from(mdPicker.files || []);
+    mdPicker.value = "";
+    void uploadSelectedFiles(chosen, "markdown");
   };
   await load();
 }

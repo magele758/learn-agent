@@ -11,6 +11,8 @@ export interface PdfReadingDocument {
   id: string;
   title: string;
   sourcePath: string;
+  sourceUrl?: string;
+  summary?: string;
   importedAt: string;
   pages: ReadingPage[];
 }

@@ -1,6 +1,6 @@
 import { chapterContext } from "./chapter-context.ts";
-import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,6 +8,19 @@ import type { PdfReadingDocument, ReadingDocument, ReadingPage } from "./types.t
 
 const require = createRequire(import.meta.url);
 const DOCUMENTS_DIR = path.join("data", "reading", "documents");
+const UPLOADS_DIR = path.join("data", "reading", "uploads");
+const MAX_PDF_BYTES = 32 * 1024 * 1024;
+const MAX_PDF_STEM_BYTES = 200;
+
+export interface PdfImportMetadata {
+  title?: string;
+  sourceUrl?: string;
+  summary?: string;
+}
+
+export interface PdfBufferImportOptions extends PdfImportMetadata {
+  filename: string;
+}
 
 type PdfSource = {
   data: Uint8Array;
@@ -28,17 +41,26 @@ export function documentPath(dir: string, id: string): string {
   return path.join(dir, DOCUMENTS_DIR, `${id}.json`);
 }
 
-export async function importPdf(dir: string, pdfPath: string): Promise<PdfReadingDocument> {
+export async function importPdf(
+  dir: string,
+  pdfPath: string,
+  metadata?: PdfImportMetadata,
+): Promise<PdfReadingDocument> {
   const sourcePath = path.resolve(pdfPath);
   const bytes = await readPdfBytes(sourcePath);
   // pdfjs detaches this buffer while opening the file. Hash first.
   const id = documentId(bytes);
   const pdf = await openPdf(bytes);
   try {
+    const title = metadata?.title?.trim() || titleFromPath(sourcePath);
+    const sourceUrl = metadata?.sourceUrl?.trim();
+    const summary = metadata?.summary?.trim();
     const document: PdfReadingDocument = {
       id,
-      title: titleFromPath(sourcePath),
+      title,
       sourcePath,
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(summary ? { summary } : {}),
       importedAt: new Date().toISOString(),
       pages: await readPages(pdf),
     };
@@ -46,6 +68,59 @@ export async function importPdf(dir: string, pdfPath: string): Promise<PdfReadin
     return document;
   } finally {
     await closePdf(pdf);
+  }
+}
+
+export async function importPdfBuffer(
+  dir: string,
+  bytes: Uint8Array,
+  options: PdfBufferImportOptions,
+): Promise<{ document: PdfReadingDocument; alreadyImported: boolean }> {
+  if (bytes.byteLength > MAX_PDF_BYTES) {
+    throw new Error("单个 PDF 最大为 32 MiB。");
+  }
+  if (!hasPdfHeader(bytes)) {
+    throw new Error("文件缺少有效的 PDF 文件头。");
+  }
+  const safeFilename = sanitizePdfFilename(options.filename);
+  const uploads = path.join(dir, UPLOADS_DIR);
+  await mkdir(uploads, { recursive: true });
+  const folder = await mkdtemp(path.join(uploads, "pdf-"));
+  const source = path.join(folder, safeFilename);
+  const staging = path.join(folder, ".import");
+  let published = false;
+  try {
+    await writeFile(source, bytes, { flag: "wx", mode: 0o600 });
+    const imported = await importPdf(staging, source, {
+      title: options.title,
+      sourceUrl: options.sourceUrl,
+      summary: options.summary,
+    }).catch(() => {
+      throw new Error("无法读取这个 PDF，请检查文件是否损坏或有打开密码。");
+    });
+    const destination = documentPath(dir, imported.id);
+    await mkdir(path.dirname(destination), { recursive: true });
+    try {
+      // Publish a fully parsed record exactly once, even across server processes.
+      await link(documentPath(staging, imported.id), destination);
+      published = true;
+    } catch (error) {
+      if (!isEexist(error)) throw error;
+    }
+    let document: PdfReadingDocument;
+    if (published) {
+      document = imported;
+    } else {
+      const existing = await loadDocument(dir, imported.id);
+      if (existing.kind === "web" || existing.kind === "markdown") {
+        throw new Error(`document ${imported.id} is not a PDF`);
+      }
+      document = existing;
+    }
+    return { document, alreadyImported: !published };
+  } finally {
+    // Published metadata references this PDF. Duplicates and failures own no source.
+    await rm(published ? staging : folder, { recursive: true, force: true });
   }
 }
 
@@ -95,7 +170,7 @@ export async function listDocuments(
         ? { kind: "web" as const, sourceUrl: document.sourceUrl }
         : document.kind === "markdown"
           ? { kind: "markdown" as const, sourceName: document.sourceName, headingCount: document.headings.length }
-          : { sourcePath: document.sourcePath }),
+          : { sourcePath: document.sourcePath, ...(document.sourceUrl ? { sourceUrl: document.sourceUrl } : {}) }),
       importedAt: document.importedAt,
       pageCount: document.pages.length,
       ...(includeChapters && document.kind === "web" ? { chapters: document.pages.map(chapterContext) } : {}),
@@ -106,6 +181,37 @@ export async function listDocuments(
 
 function documentId(bytes: Uint8Array): string {
   return `doc-${createHash("sha256").update(bytes).digest("hex").slice(0, 12)}`;
+}
+
+function hasPdfHeader(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d;
+}
+
+function sanitizePdfFilename(filename: string): string {
+  const base = path.posix.basename(filename.replace(/\\/g, "/"));
+  const cleaned = base.replace(/[\\/\x00-\x1f\x7f]/g, "").trim();
+  const withoutExt = cleaned.replace(/\.pdf$/i, "");
+  const rawStem = withoutExt.replace(/^[.\s]+/, "").trim();
+  const stem = truncateUtf8(rawStem, MAX_PDF_STEM_BYTES).trim() || "document";
+  return `${stem}.pdf`;
+}
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let out = "";
+  let used = 0;
+  for (const ch of text) {
+    const size = Buffer.byteLength(ch, "utf8");
+    if (used + size > maxBytes) break;
+    out += ch;
+    used += size;
+  }
+  return out;
 }
 
 function titleFromPath(sourcePath: string): string {
@@ -193,9 +299,14 @@ async function closePdf(pdf: PdfDocument): Promise<void> {
 async function writeDocument(dir: string, document: ReadingDocument): Promise<void> {
   const file = documentPath(dir, document.id);
   await mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(document, null, 2)}\n`, "utf8");
-  await rename(tmp, file);
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, `${JSON.stringify(document, null, 2)}\n`, "utf8");
+    await rename(tmp, file);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
 }
 
 function parseDocument(raw: string, file: string): ReadingDocument {
@@ -219,7 +330,12 @@ function isReadingDocument(value: unknown): value is ReadingDocument {
         isRecord(heading) && typeof heading.level === "number" && typeof heading.text === "string" && typeof heading.id === "string"
       );
   }
-  if (value.kind !== "web") return (value.kind === undefined || value.kind === "pdf") && typeof value.sourcePath === "string";
+  if (value.kind !== "web") {
+    return (value.kind === undefined || value.kind === "pdf") &&
+      typeof value.sourcePath === "string" &&
+      (value.sourceUrl === undefined || typeof value.sourceUrl === "string") &&
+      (value.summary === undefined || typeof value.summary === "string");
+  }
   return typeof value.sourceUrl === "string" && value.pages.length > 0 && value.pages.every((page: unknown) =>
     isRecord(page) && typeof page.title === "string" && typeof page.url === "string" &&
     Number.isInteger(page.order) && Array.isArray(page.path) && page.path.every((part) => typeof part === "string") &&
@@ -246,6 +362,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function isErrorCode(error: unknown, code: string): boolean {
+  return isRecord(error) && error.code === code;
+}
+
 function isEnoent(error: unknown): boolean {
-  return isRecord(error) && error.code === "ENOENT";
+  return isErrorCode(error, "ENOENT");
+}
+
+function isEexist(error: unknown): boolean {
+  return isErrorCode(error, "EEXIST");
 }

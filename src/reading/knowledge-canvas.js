@@ -345,18 +345,67 @@ async function renderKnowledgeCanvas(host, graph, initialClaim) {
   const discoveryHost = element("section", "discoveries-workspace");
   discoveryHost.hidden = true;
   const scopeBar = element("div", "topic-scope-bar");
-  const scopeLabel = h("label", "图谱范围");
+  const scopeLabel = h("label", "查看范围");
   scopeLabel.htmlFor = "topic-scope";
   const scopeSelect = h("select");
   scopeSelect.id = "topic-scope";
-  scopeSelect.append(new Option("全部知识", ""));
+  scopeSelect.append(new Option("全部知识图谱", ""));
   for (const t of topicList) scopeSelect.append(new Option(t.title, t.id));
   scopeSelect.value = topic?.id || "";
   scopeSelect.addEventListener("change", () => location.assign(window.LearnTopics.mapUrl(scopeSelect.value)));
   scopeBar.append(scopeLabel, scopeSelect);
+  const scopeActions = element("div", "topic-scope-actions");
+  scopeActions.append(textLink("+ 新建课题", "/learn?createTopic=1"));
   const overviewLink = topic ? textLink("查看课题全图",window.LearnTopics.mapUrl(topic.id)) : null;
-  if (overviewLink) scopeBar.append(overviewLink);
-  if (topic?.sessionId) scopeBar.append(textLink("进入课题学习 →", "/learn?session=" + encodeURIComponent(topic.sessionId)));
+  if (overviewLink) scopeActions.append(overviewLink);
+  const scopeStatus = element("p", "topic-scope-status");
+  scopeStatus.hidden = true;
+  scopeStatus.setAttribute("role", "alert");
+  if (topic?.sessionId) {
+    scopeActions.append(textLink("进入课题学习 →", "/learn?session=" + encodeURIComponent(topic.sessionId)));
+  } else if (topic) {
+    const startLesson = button("开始课题学习 →", async () => {
+      if (startLesson.disabled) return;
+      startLesson.disabled = true;
+      const previous = startLesson.textContent;
+      startLesson.textContent = "正在准备课程…";
+      scopeStatus.hidden = true;
+      scopeStatus.textContent = "";
+      try {
+        const response = await readJson(await fetch("/api/learn/sessions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({ mode: "lesson", goal: topic.goal || topic.title, topicId: topic.id }),
+        }));
+        const view = response.payload;
+        if (!response.ok || !view?.id) {
+          const raw = typeof response.text === "string" ? response.text.trim() : "";
+          const readable = raw && raw.length < 180 && !raw.startsWith("<") && !raw.startsWith("{");
+          throw new Error(readable ? raw : "暂时无法开始课题学习，请稍后重试。");
+        }
+        window.LearnTopics.invalidateTopics();
+        location.assign("/learn?session=" + encodeURIComponent(view.id));
+      } catch (error) {
+        if (!startLesson.isConnected) return;
+        startLesson.disabled = false;
+        startLesson.textContent = previous;
+        const message = error instanceof Error ? error.message : "";
+        scopeStatus.textContent = message && !/failed to fetch|networkerror/i.test(message)
+          ? message
+          : "暂时无法开始课题学习，请检查网络后重试。";
+        scopeStatus.hidden = false;
+      }
+    }, true);
+    scopeActions.append(startLesson);
+  }
+  if (topic) {
+    const topicQuery = encodeURIComponent(topic.id);
+    scopeActions.append(textLink("添加资料", "/learn?tab=library&batch=1&topic=" + topicQuery));
+    scopeActions.append(textLink("整理课题", "/learn?topic=" + topicQuery + "&editTopic=1"));
+  }
+  scopeActions.append(scopeStatus);
+  scopeBar.append(scopeActions);
   const topicSummary = element("section", "topic-summary");
   if (topic) {
 
@@ -364,10 +413,17 @@ async function renderKnowledgeCanvas(host, graph, initialClaim) {
     resources.className = "topic-resources";
     resources.append(h("summary", "课题目录 · " + topic.documentIds.length + " 份资料 · " + topic.notePaths.length + " 篇笔记"));
     if (topic.goal) resources.append(h("p", topic.goal));
-    for (const group of topic.stages?.length ? topic.stages : [{ title: "课题资料", documentIds: topic.documentIds }]) {
+    const groups = topic.stages?.length ? topic.stages : [{ title: "课题资料", documentIds: topic.documentIds }];
+    const hasMaterials = groups.some(group => group.documentIds?.length);
+    if (!hasMaterials) {
+      const empty = element("p", "topic-directory-empty");
+      empty.append(textLink("去批量导入论文或文档 →", "/learn?tab=library&batch=1&topic=" + encodeURIComponent(topic.id)));
+      resources.append(empty);
+    }
+    for (const group of hasMaterials ? groups : []) {
       const line = element("div","topic-directory-row");
       line.append(h("strong",group.title));
-      for (const docId of group.documentIds) {
+      for (const docId of group.documentIds || []) {
         const doc = docs.find(d => d.id === docId);
         if (doc) line.append(textLink(doc.title,"/?doc=" + encodeURIComponent(docId)));
       }

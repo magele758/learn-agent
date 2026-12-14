@@ -21,6 +21,7 @@ export function learnHtml(): string {
 <title>学习工作台 · Learn Agent</title>
 <link rel="icon" href="/brand.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/workspace.css">
+<link rel="stylesheet" href="/topic-studio.css">
 <link rel="stylesheet" href="/session.css"><link rel="stylesheet" href="/knowledge-canvas.css"><link rel="stylesheet" href="/discovery.css">
 <link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/catalog.css"><link rel="stylesheet" href="/markdown.css"><link rel="stylesheet" href="/agent-home-bot.css">
 </head>
@@ -47,6 +48,6 @@ export function learnHtml(): string {
   </div>
 </div>
 <button class="nav-backdrop" type="button" aria-label="关闭导航" hidden></button>
-<script src="/markdown.js"></script><script src="/agent-home-bot.js"></script><script src="/reader-highlights.js"></script><script src="/workspace.js"></script><script src="/obsidian-metadata.js"></script><script src="/obsidian-folders.js"></script><script src="/obsidian.js"></script><script src="/chapter-notes.js"></script><script src="/topic-graph.js"></script><script src="/discovery.js"></script><script src="/knowledge-canvas.js"></script><script src="/learn.js"></script>
+<script src="/markdown.js"></script><script src="/agent-home-bot.js"></script><script src="/reader-highlights.js"></script><script src="/topic-studio.js"></script><script src="/workspace.js"></script><script src="/obsidian-metadata.js"></script><script src="/obsidian-folders.js"></script><script src="/obsidian.js"></script><script src="/chapter-notes.js"></script><script src="/topic-graph.js"></script><script src="/discovery.js"></script><script src="/knowledge-canvas.js"></script><script src="/learn.js"></script>
 </body></html>`;
 }
