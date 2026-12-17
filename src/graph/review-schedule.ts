@@ -13,7 +13,10 @@ export type ReviewPriority = "urgent-repair" | "assisted-retest" | "due-review" 
 
 export interface ReviewQueueItem {
   propositionId: string;
+  /** Internal statement. List APIs and the review strip must not show this before practice starts. */
   text: string;
+  /** Chapter title, or `命题 #<短id>`. Never includes `text`. */
+  promptLabel: string;
   status: PropositionStatus;
   priority: ReviewPriority;
   isDue: boolean;
@@ -25,6 +28,8 @@ export interface ReviewQueueItem {
   reason: string;
   practiceCount: number;
 }
+
+export type ReviewQueuePublicItem = Omit<ReviewQueueItem, "text">;
 
 export interface ReviewQueueSummary {
   generatedAt: string;
@@ -101,6 +106,28 @@ function trailingIndependentPasses(history: TimedPractice[]): number {
 function intervalForStreak(streak: number): number {
   const index = Math.min(Math.max(streak - 1, 0), REVIEW_INTERVALS.length - 1);
   return REVIEW_INTERVALS[index] ?? REVIEW_INTERVALS[0];
+}
+
+function hash8(value: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0").slice(0, 8);
+}
+
+/** Display label for the due list. Chapter title wins; otherwise a short id that is not the statement. */
+export function promptLabelFor(proposition: Proposition): string {
+  const text = proposition.text.trim();
+  const chapter = proposition.sources
+    ?.map((source) => source.chapterTitle?.trim() ?? "")
+    .find((title) => title !== "" && (text === "" || !title.includes(text)));
+  if (chapter) return chapter;
+  const direct = proposition.id.length <= 8 ? proposition.id : proposition.id.slice(0, 8);
+  const labeled = `命题 #${direct}`;
+  if (text !== "" && labeled.includes(text)) return `命题 #${hash8(proposition.id)}`;
+  return labeled;
 }
 
 function hasStudyTrace(graph: Graph, proposition: Proposition): boolean {
@@ -206,6 +233,7 @@ function scheduleProposition(graph: Graph, proposition: Proposition, now: Date):
   const item: ReviewQueueItem = {
     propositionId: proposition.id,
     text: proposition.text,
+    promptLabel: promptLabelFor(proposition),
     status: proposition.status,
     priority,
     isDue,
@@ -218,6 +246,21 @@ function scheduleProposition(graph: Graph, proposition: Proposition, now: Date):
   if (latest?.row.confidence) item.lastConfidence = latest.row.confidence;
   if (calibration) item.calibration = calibration;
   return item;
+}
+
+/** Fields the review list may show. `text` stays on the in-memory queue for later question generation. */
+export function reviewQueueForClient(summary: ReviewQueueSummary): Omit<ReviewQueueSummary, "items"> & {
+  items: ReviewQueuePublicItem[];
+} {
+  return {
+    generatedAt: summary.generatedAt,
+    dueCount: summary.dueCount,
+    urgentCount: summary.urgentCount,
+    items: summary.items.map((item) => {
+      const { text: _statement, ...publicItem } = item;
+      return publicItem;
+    }),
+  };
 }
 
 export function buildReviewQueue(graph: Graph, now: Date = new Date()): ReviewQueueSummary {

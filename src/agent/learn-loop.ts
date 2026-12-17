@@ -6,10 +6,14 @@ const DEFAULT_MODEL = "gpt-4o-mini";
 
 export async function completeWithLearnLoop(
   prompt: string,
-  options?: { complete?: (prompt: string) => Promise<string> },
+  options?: { complete?: (prompt: string) => Promise<string>; usage?: unknown },
 ): Promise<string> {
   if (!prompt.trim()) throw new Error("prompt is empty");
-  if (options?.complete) return requireAnswer(await options.complete(prompt));
+  if (options?.complete) {
+    const answer = await options.complete(prompt);
+    emitEvalCost(options.usage);
+    return requireAnswer(answer);
+  }
   return runFullPresetTurn({ title: "learn", prompt, maxTurns: 1 });
 }
 
@@ -50,10 +54,44 @@ export async function runFullPresetTurn(input: {
     if (!loop.createHandle) throw new Error("createHandle requires preset full or max");
     const handle = loop.createHandle(session.id);
     await handle.run();
-    return lastAssistantText(await handle.fold());
+    const folded = await handle.fold();
+    emitEvalCost(usageSignal(surface.getSession(session.id)?.metadata));
+    return lastAssistantText(folded);
   } finally {
     await loop.close?.();
   }
+}
+
+function usageSignal(metadata: unknown): unknown {
+  if (!metadata || typeof metadata !== "object") return undefined;
+  const record = metadata as Record<string, unknown>;
+  const totals = record.usageTotals;
+  const cost = record.usageCostUsd;
+  if (totals == null && typeof cost !== "number") return undefined;
+  if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) return { usageCostUsd: cost };
+  return totals ?? true;
+}
+
+function pricedCost(usage: unknown): number | undefined {
+  if (typeof usage === "number" && Number.isFinite(usage) && usage >= 0) return usage;
+  if (!usage || typeof usage !== "object") return undefined;
+  const record = usage as Record<string, unknown>;
+  for (const key of ["usageCostUsd", "cost", "total_cost"]) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  }
+  return undefined;
+}
+
+/** Record model cost on stderr. Missing usage is cost 0 and `usage: "absent"`; never invent a price. */
+export function emitEvalCost(usage: unknown): void {
+  if (usage == null) {
+    process.stderr.write("AEP_EVAL_COST=0\n");
+    process.stderr.write('AEP_EVAL_USAGE={"usage":"absent"}\n');
+    return;
+  }
+  const cost = pricedCost(usage);
+  process.stderr.write(`AEP_EVAL_COST=${cost ?? 0}\n`);
 }
 
 function requireAnswer(text: string): string {

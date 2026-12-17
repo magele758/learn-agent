@@ -42,6 +42,8 @@ export interface PracticeOperation {
   thinking?: string;
   confidence?: ConfidenceLevel;
   calibration?: CalibrationTag;
+  hint?: string;
+  earliestStepId?: string;
 }
 
 export type StudyOperation = ClaimOperation | ProbeOperation | CheckedStepOperation | PracticeOperation;
@@ -76,6 +78,8 @@ const PRACTICE_KEYS = [
   "thinking",
   "confidence",
   "calibration",
+  "hint",
+  "earliestStepId",
 ];
 
 function asRecord(value: unknown, label: string): Record<string, unknown> {
@@ -212,8 +216,17 @@ function normalizeStep(record: Record<string, unknown>): CheckedStepOperation {
   };
 }
 
+function optionalStoredString(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Error(`${label} is invalid`);
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
 function normalizePractice(record: Record<string, unknown>): PracticeOperation {
   assertKeys(record, PRACTICE_KEYS);
+  const hint = optionalStoredString(record.hint, "hint");
+  const earliestStepId = optionalStoredString(record.earliestStepId, "earliestStepId");
   return {
     kind: "practice",
     propositionId: requireString(record.propositionId, "propositionId"),
@@ -223,6 +236,8 @@ function normalizePractice(record: Record<string, unknown>): PracticeOperation {
     assisted: requireBoolean(record.assisted, "assisted"),
     reason: requireString(record.reason, "reason"),
     ...normalizeOptionalMeta(record),
+    ...(hint ? { hint } : {}),
+    ...(earliestStepId ? { earliestStepId } : {}),
   };
 }
 
@@ -356,6 +371,8 @@ function applyPractice(graph: Graph, op: PracticeOperation, aliases: Record<stri
     ...(op.thinking?.trim() ? { thinking: op.thinking.trim() } : {}),
     ...(op.confidence ? { confidence: op.confidence } : {}),
     ...(op.calibration ? { calibration: op.calibration } : {}),
+    ...(op.hint ? { hint: op.hint } : {}),
+    ...(op.earliestStepId ? { earliestStepId: op.earliestStepId } : {}),
   });
   item.status = practiceStatus(item.status, op.passed, op.assisted);
   const outcome = op.passed ? "passed" : "missed";

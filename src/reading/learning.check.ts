@@ -165,6 +165,24 @@ async function main(): Promise<void> {
         typeof queueBody.urgentCount === "number" && Array.isArray(queueBody.items),
       "review-queue shape is wrong",
     );
+    const queueItems = queueBody.items as Array<Record<string, unknown>>;
+    const queuedGraph = await loadGraph(dir);
+    const queueJson = JSON.stringify(queueBody);
+    for (const prop of queuedGraph.propositions) {
+      check(!queueJson.includes(prop.text), `review queue showed proposition text for ${prop.id}`);
+    }
+    check(queueItems.length > 0, "review queue had no due propositions to hide");
+    for (const item of queueItems) {
+      check(!("text" in item), "review queue DTO still includes proposition text");
+      const prop = queuedGraph.propositions.find((row) => row.id === item.propositionId);
+      check(typeof item.promptLabel === "string" && item.promptLabel !== "", "review queue item has no promptLabel");
+      if (prop && typeof item.promptLabel === "string") {
+        check(!item.promptLabel.includes(prop.text), `promptLabel leaked ${prop.id}`);
+      }
+    }
+    const workspaceJs = await (await fetch(`${reader.url}workspace.js`)).text();
+    check(workspaceJs.includes("item.promptLabel"), "review strip does not render promptLabel");
+    check(!workspaceJs.includes("desk-review-text\", item.text"), "review strip still renders item.text");
     const split = await fetch(`${reader.url}api/learn/sessions/${encodeURIComponent(String(hint.payload.id))}/actions`, {
       method: "POST",
       headers: { "content-type": "application/json" },

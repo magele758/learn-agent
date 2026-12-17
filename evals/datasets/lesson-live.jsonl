@@ -1,0 +1,2 @@
+{"id":"grade-check-live","input":{"task":"grade-check","payload":{"prerequisites":[{"id":"p-live","text":"先分清条件和结论"}],"claim":"结论依赖那个条件","steps":[{"id":"step-live"}],"answer":"我还说不清"}},"expected":{"live":true},"criteria":"json"}
+{"id":"judge-probe-live","input":{"task":"judge-probe","payload":{"steps":[{"id":"step-live"}],"answer":"我猜结论是对的"}},"expected":{"live":true},"criteria":"json"}

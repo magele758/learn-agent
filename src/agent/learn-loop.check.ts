@@ -62,10 +62,34 @@ check(reexported === completeWithLearnLoop, "session re-export is not completeWi
 }
 
 try {
-  const answer = await completeWithLearnLoop("问题", {
-    complete: async (prompt) => `答:${prompt}`,
-  });
-  if (answer !== "答:问题") fail(`injected answer=${JSON.stringify(answer)}`);
+  const stderr: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderr.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    const answer = await completeWithLearnLoop("问题", {
+      complete: async (prompt) => `答:${prompt}`,
+    });
+    if (answer !== "答:问题") fail(`injected answer=${JSON.stringify(answer)}`);
+    const logged = stderr.join("");
+    if (!logged.includes("AEP_EVAL_COST=0") || !logged.includes('"usage":"absent"')) {
+      fail(`missing absent usage mark: ${logged}`);
+    }
+    stderr.length = 0;
+    const priced = await completeWithLearnLoop("问题", {
+      complete: async () => "有用量",
+      usage: { usageCostUsd: 0.02 },
+    });
+    if (priced !== "有用量") fail(`priced answer=${JSON.stringify(priced)}`);
+    const pricedLog = stderr.join("");
+    if (!pricedLog.includes("AEP_EVAL_COST=0.02") || pricedLog.includes('"usage":"absent"')) {
+      fail(`priced usage log=${pricedLog}`);
+    }
+  } finally {
+    process.stderr.write = write;
+  }
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 }
