@@ -3,10 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promise
 import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { commitStudyBatch } from "../graph/study-write.ts";
 import { loadGraph, saveGraph } from "../graph/store.ts";
 import { emptyGraph, type Graph } from "../graph/types.ts";
-import type { PriorContextQuery, PriorContextResult } from "../graph/prior-context.ts";
-import { actStudy, listStudy, readStudy, startStudy } from "./lesson.ts";
+import { retrievePriorContext, type PriorContextQuery, type PriorContextResult } from "../graph/prior-context.ts";
+import { actStudy, listStudy, readStudy, sanitizeGradeCheck, startStudy } from "./lesson.ts";
 import { loadSession, sessionFile } from "./lesson-store.ts";
 import { StudyError } from "./lesson-types.ts";
 import type { DraftNode, PlanView, StudyAction } from "./lesson-types.ts";
@@ -36,6 +37,7 @@ async function main(): Promise<void> {
     await splitStepsAndCheckCalibration(path.join(dir, "split"));
     await adaptiveHintAndPracticeCalibration(path.join(dir, "adaptive"));
     await auditEdgeCases(path.join(dir, "audit-edges"));
+    await gradeHintGuard(path.join(dir, "grade-hint"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -992,6 +994,141 @@ function nodeState(view: Record<string, unknown>, id: string): string | undefine
 function currentId(view: Record<string, unknown>): string | undefined {
   const plan = view.plan as { currentNodeId?: string | null } | undefined;
   return plan?.currentNodeId ?? undefined;
+}
+
+async function gradeHintGuard(dir: string): Promise<void> {
+  const spoiled = sanitizeGradeCheck({
+    hint: GOAL_CLAIM.slice(0, 8),
+    earliestStepId: "not-a-step",
+    propositionText: GOAL_CLAIM,
+    explanation: "先看解释：吃水更深的先靠。",
+    stepIds: ["reason-seed"],
+  });
+  check(spoiled.hint === "" && spoiled.earliestStepId === "", `spoiler hint kept ${JSON.stringify(spoiled)}`);
+  const explained = sanitizeGradeCheck({
+    hint: "先看解释：吃水更深",
+    earliestStepId: "reason-seed",
+    propositionText: GOAL_CLAIM,
+    explanation: "先看解释：吃水更深的先靠。",
+    stepIds: ["reason-seed"],
+  });
+  check(explained.hint === "" && explained.earliestStepId === "reason-seed", `explanation hint kept ${JSON.stringify(explained)}`);
+  const kept = sanitizeGradeCheck({
+    hint: "先看限制",
+    earliestStepId: "reason-seed",
+    propositionText: GOAL_CLAIM,
+    explanation: "先看解释：吃水更深的先靠。",
+    stepIds: ["reason-seed"],
+  });
+  check(kept.hint === "先看限制" && kept.earliestStepId === "reason-seed", `short hint dropped ${JSON.stringify(kept)}`);
+  check(sanitizeGradeCheck({
+    hint: "看".repeat(121),
+    earliestStepId: "reason-seed",
+    propositionText: GOAL_CLAIM,
+    explanation: "",
+    stepIds: ["reason-seed"],
+  }).hint === "", "121-character hint was kept");
+
+  const model = async (prompt: string): Promise<string> => {
+    const { task, payload } = modelRequest(prompt);
+    if (task === "grade-check") {
+      const answer = typeof payload.answer === "string" ? payload.answer : "";
+      const steps = Array.isArray(payload.steps) ? payload.steps as Array<{ id?: string }> : [];
+      if (answer === "剧透回答") {
+        return JSON.stringify({
+          passed: false,
+          reason: "内部日志不回页面",
+          missingPrerequisiteId: "draft-prereq-port",
+          earliestStepId: "not-a-step",
+          hint: GOAL_CLAIM.slice(0, 8),
+        });
+      }
+      if (answer === "短提示回答") {
+        return JSON.stringify({
+          passed: false,
+          reason: "内部日志不回页面",
+          missingPrerequisiteId: "draft-prereq-port",
+          earliestStepId: typeof steps[0]?.id === "string" ? steps[0].id : "",
+          hint: "先看限制",
+        });
+      }
+    }
+    return complete(prompt);
+  };
+
+  async function reachCheck(home: string): Promise<Record<string, unknown>> {
+    await mkdir(home, { recursive: true });
+    let view = await startStudy(home, { mode: "lesson", goal: "空图开课" }, { complete: model });
+    view = await act(home, view, {
+      type: "answer",
+      promptId: String(view.promptId),
+      answer: "要看船的深浅",
+      thinking: "因为航道水深有限",
+      confidence: "low",
+    }, model);
+    view = await act(home, view, { type: "revise", text: "已会 draft-prereq-port" }, model);
+    view = await act(home, view, { type: "continue" }, model);
+    view = await act(home, view, { type: "answer", promptId: String(view.promptId), answer: "我猜错了" }, model);
+    check(view.kind === "check", `grade setup kind=${String(view.kind)}`);
+    const graph = await loadGraph(home);
+    graph.propositions.push({ id: "prop-seed", text: "种子命题不出现在提示里", status: "learning", evidence: [] });
+    graph.reasoning.push({ id: "reason-seed", propositionId: "prop-seed", because: "种子理由不进提示", source: "teach" });
+    await saveGraph(home, graph);
+    return view;
+  }
+
+  let spoilerView = await reachCheck(path.join(dir, "spoiler"));
+  spoilerView = await act(spoilerViewDir(dir), spoilerView, {
+    type: "answer",
+    promptId: String(spoilerView.promptId),
+    answer: "剧透回答",
+  }, model);
+  check(spoilerView.kind === "repair" && currentId(spoilerView) === "draft-prereq-port", `spoiler route kind=${String(spoilerView.kind)} node=${String(currentId(spoilerView))}`);
+  check(!("hint" in spoilerView) && !("earliestStepId" in spoilerView), "spoiler hint or bad step id was returned");
+  check(!JSON.stringify(spoilerView).includes("内部日志不回页面"), "grade reason was returned to the page");
+
+  const keepHome = path.join(dir, "keep");
+  let keepView = await reachCheck(keepHome);
+  keepView = await act(keepHome, keepView, { type: "answer", promptId: String(keepView.promptId), answer: "短提示回答" }, model);
+  check(keepView.kind === "repair" && currentId(keepView) === "draft-prereq-port", `short hint route kind=${String(keepView.kind)}`);
+  check(keepView.hint === "先看限制" && keepView.earliestStepId === "reason-seed", `saved hint=${String(keepView.hint)} step=${String(keepView.earliestStepId)}`);
+  check(!JSON.stringify(keepView).includes("内部日志不回页面"), "short-hint reason was returned to the page");
+  const savedSession = await loadSession(keepHome, String(keepView.id));
+  check(savedSession.lesson?.gradeHint === "先看限制" && savedSession.lesson.earliestStepId === "reason-seed", "hint was not stored on the lesson");
+
+  const storeHome = path.join(dir, "practice");
+  await mkdir(storeHome, { recursive: true });
+  const hint = "独特提示甲乙丙丁戊己";
+  await commitStudyBatch(storeHome, {
+    id: "batch-hint",
+    sessionId: "sess-hint",
+    operations: [
+      { kind: "claim", id: "prop-hint-save", text: "潮位决定安全靠泊窗口。" },
+      {
+        kind: "practice",
+        propositionId: "prop-hint-save",
+        prompt: "什么决定窗口？",
+        answer: "不知道",
+        passed: false,
+        assisted: false,
+        reason: "未说明",
+        hint,
+        earliestStepId: "reason-seed",
+      },
+    ],
+  });
+  const stored = await loadGraph(storeHome);
+  const row = stored.practice.find((item) => item.propositionId === "prop-hint-save");
+  check(row?.hint === hint && row.earliestStepId === "reason-seed", `practice hint was not stored ${JSON.stringify(row)}`);
+  check(row !== undefined && !("mastery" in row) && !("score" in row), "practice row gained a mastery score");
+  const evidence = stored.propositions.find((item) => item.id === "prop-hint-save")?.evidence.join("\n") ?? "";
+  check(!evidence.includes(hint), "hint was copied into evidence");
+  const prior = retrievePriorContext(stored, { goal: "潮位决定安全靠泊窗口" });
+  check(!JSON.stringify(prior).includes(hint), "hint was copied into the next prior context");
+}
+
+function spoilerViewDir(dir: string): string {
+  return path.join(dir, "spoiler");
 }
 
 async function act(

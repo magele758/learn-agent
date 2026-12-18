@@ -59,6 +59,10 @@ export interface PracticeResult {
   thinking?: string;
   confidence?: ConfidenceLevel;
   calibration?: CalibrationTag;
+  /** Non-spoiling nudge. Not copied into prior-context text or evidence. */
+  hint?: string;
+  /** Earliest wrong reasoning step, when it was one of the graded step ids. */
+  earliestStepId?: string;
 }
 
 /** Idempotency receipt for one commitStudyBatch id. */

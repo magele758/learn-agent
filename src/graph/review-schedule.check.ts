@@ -290,6 +290,23 @@ function run(): void {
     practice({ id: "fl1", propositionId: "fragile-latest", passed: true, calibration: "fragile", practicedAt: shift(0) }),
   ]), NOW);
   check(item(fragileLatest, "fragile-latest")?.priority === "assisted-retest" && item(fragileLatest, "fragile-latest")?.calibration === "fragile", "persisted fragile calibration without confidence was ignored");
+
+  const labeled = buildReviewQueue(graphOf([
+    proposition("prop-chapter-1", "learning", {
+      text: "潮位决定安全靠泊窗口的长短与余量。",
+      sources: [{ documentId: "doc-1", page: 1, quote: "摘录", annotationId: "ann-1", chapterTitle: "潮汐与靠泊" }],
+    }),
+    proposition("abcdefghij", "learning", { text: "另一条完全不同的命题正文。" }),
+    proposition("learned", "learning"),
+  ]), NOW);
+  const chapterItem = item(labeled, "prop-chapter-1");
+  check(chapterItem?.promptLabel === "潮汐与靠泊" && chapterItem.text.includes("潮位决定"), "chapter promptLabel was not kept beside the statement");
+  check(!chapterItem?.promptLabel.includes("潮位决定安全靠泊窗口的长短与余量"), "chapter promptLabel included the statement");
+  const shortItem = item(labeled, "abcdefghij");
+  check(shortItem?.promptLabel === "命题 #abcdefgh", `short promptLabel=${shortItem?.promptLabel ?? "missing"}`);
+  check(Boolean(shortItem?.text) && !shortItem?.promptLabel.includes(shortItem.text), "short promptLabel included the statement");
+  const collided = item(labeled, "learned");
+  check(Boolean(collided?.promptLabel.startsWith("命题 #")) && !collided?.promptLabel.includes("learned"), `id promptLabel leaked the statement: ${collided?.promptLabel ?? "missing"}`);
 }
 
 try {

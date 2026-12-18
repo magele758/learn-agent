@@ -37,7 +37,7 @@ import {
   type TopicUpdateInput,
 } from "./learning-topics.ts";
 import { listDiscoveries, generateDiscovery, confirmDiscovery } from "./discoveries.ts";
-import { buildReviewQueue } from "../graph/review-schedule.ts";
+import { buildReviewQueue, reviewQueueForClient } from "../graph/review-schedule.ts";
 import { loadGraph } from "../graph/store.ts";
 import { isExampleProposition } from "../graph/types.ts";
 import { actStudy, listStudy, readStudy, startStudy } from "../session/lesson.ts";
@@ -983,7 +983,7 @@ async function routeLearn(
     }
   }
   if (req.method === "GET" && pathname === "/api/learn/review-queue") {
-    sendJson(res, 200, buildReviewQueue(await loadGraph(options.dir)));
+    sendJson(res, 200, reviewQueueForClient(buildReviewQueue(await loadGraph(options.dir))));
     return true;
   }
   if (req.method === "GET" && pathname === "/api/learn/sessions") {

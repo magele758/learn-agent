@@ -1,4 +1,18 @@
 {
-   "datasets" : {},
-   "format" : 1
+  "format": 1,
+  "datasets": {
+    "evals/datasets/lesson-schema.jsonl": {
+      "pass_rate": 1,
+      "cost": { "total": 0, "unit": "USD" },
+      "latency": { "p50_ms": 0, "p95_ms": 0 },
+      "cases": {
+        "grade-check-member": true,
+        "grade-check-spoiler": true,
+        "grade-check-explanation": true,
+        "grade-check-long-hint": true,
+        "judge-probe-shape": true
+      }
+    }
+  }
 }
+

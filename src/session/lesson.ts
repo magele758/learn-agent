@@ -648,20 +648,34 @@ async function answerCheck(
   const prerequisites = node.prerequisiteIds.map((id) => nodeById(lesson, id));
   const confidence = readConfidence(action.confidence);
   const thinking = action.thinking?.trim() || undefined;
+  const graph = await loadGraph(dir);
+  const stepIds = graph.reasoning.map((step) => step.id);
   const graded = await askModel(
     "grade-check",
     { goal: session.goal, prompt: lesson.prompt, answer, thinking,
-      confidence, nodeId: current, label: node.label, claim: node.text, prerequisites },
+      confidence, nodeId: current, label: node.label, claim: node.text, prerequisites,
+      steps: graph.reasoning.map((step) => ({ id: step.id, propositionId: step.propositionId })) },
     options,
   );
   if (typeof graded.passed !== "boolean") throw new StudyError(503, "模型没有给出有效判定");
   const passed = graded.passed;
   const calibration = classifyCalibration(passed, confidence);
   const reason = requireText(graded, "reason");
+  const sanitized = sanitizeGradeCheck({
+    hint: graded.hint,
+    earliestStepId: graded.earliestStepId,
+    propositionText: node.text,
+    explanation: lesson.explanation,
+    stepIds,
+  });
+  if (sanitized.hint) lesson.gradeHint = sanitized.hint;
+  else delete lesson.gradeHint;
+  if (sanitized.earliestStepId) lesson.earliestStepId = sanitized.earliestStepId;
+  else delete lesson.earliestStepId;
   session.transcript.push(learner(answer));
   if (!passed) {
-    const missing = typeof graded.missingPrerequisiteId === "string" ? graded.missingPrerequisiteId.trim() : "";
-    if (missing && node.prerequisiteIds.includes(missing)) {
+    const missing = keepPrerequisiteId(graded.missingPrerequisiteId, node.prerequisiteIds);
+    if (missing) {
       lesson.blockedStepId = current;
       lesson.heldIds = lesson.heldIds.filter((id) => id !== missing);
       lesson.checkedIds = lesson.checkedIds.filter((id) => id !== missing);
@@ -704,6 +718,8 @@ async function answerCheck(
     thinking,
     confidence,
     calibration,
+    ...(lesson.gradeHint ? { hint: lesson.gradeHint } : {}),
+    ...(lesson.earliestStepId ? { earliestStepId: lesson.earliestStepId } : {}),
     written: false,
   });
   if (!lesson.checkedIds.includes(current)) lesson.checkedIds.push(current);
@@ -1176,6 +1192,8 @@ async function projectLesson(
     view.prompt = lesson.prompt;
   }
   if (lesson.phase === "check" || lesson.phase === "repair") view.explanation = lesson.explanation;
+  if (lesson.gradeHint) view.hint = lesson.gradeHint;
+  if (lesson.earliestStepId) view.earliestStepId = lesson.earliestStepId;
   if (lesson.phase === "check" || lesson.phase === "repair" || lesson.phase === "lesson-end") {
     const stepId = lesson.phase === "lesson-end" ? lesson.goalNodeId : lesson.currentId;
     if (stepId) {
@@ -1580,6 +1598,45 @@ function readConfidence(value: StudyAction["confidence"]): Confidence | undefine
 function readVerdict(value: unknown): Verdict {
   if (value === "held" || value === "gap" || value === "unclear") return value;
   throw new StudyError(503, "模型没有给出有效判定");
+}
+
+export function keepPrerequisiteId(value: unknown, allowed: readonly string[]): string {
+  const id = typeof value === "string" ? value.trim() : "";
+  return id !== "" && allowed.includes(id) ? id : "";
+}
+
+function containsSpan(haystack: string, source: string, span: number): boolean {
+  const text = source.trim();
+  if (!haystack || text.length < span) return false;
+  for (let index = 0; index <= text.length - span; index += 1) {
+    if (haystack.includes(text.slice(index, index + span))) return true;
+  }
+  return false;
+}
+
+function containsExplanationCore(haystack: string, explanation: string): boolean {
+  const text = explanation.trim();
+  if (!haystack || !text) return false;
+  if (text.length < 8) return haystack.includes(text);
+  return containsSpan(haystack, text, 8);
+}
+
+/** Drop a hint that quotes the proposition or the taught explanation, and ignore an unknown step id. */
+export function sanitizeGradeCheck(input: {
+  hint: unknown;
+  earliestStepId: unknown;
+  propositionText: string;
+  explanation: string;
+  stepIds: readonly string[];
+}): { hint: string; earliestStepId: string } {
+  let earliestStepId = typeof input.earliestStepId === "string" ? input.earliestStepId.trim() : "";
+  if (earliestStepId && !input.stepIds.includes(earliestStepId)) earliestStepId = "";
+  let hint = typeof input.hint === "string" ? input.hint.trim() : "";
+  if (hint.length > 120) hint = "";
+  if (hint && (containsSpan(hint, input.propositionText, 8) || containsExplanationCore(hint, input.explanation))) {
+    hint = "";
+  }
+  return { hint, earliestStepId };
 }
 
 function safeHintFallback(secrets: string[]): string {

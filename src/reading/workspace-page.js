@@ -1123,7 +1123,8 @@ function reviewStrip(queue) {
   var list = element("ul", "desk-review-list");
   due.slice(0, 3).forEach(function (item) {
     var row = h("li");
-    row.append(element("span", "desk-review-text", item.text), reviewBadge(item));
+    var label = typeof item.promptLabel === "string" && item.promptLabel ? item.promptLabel : "命题 #" + String(item.propositionId || "").slice(0, 8);
+    row.append(element("span", "desk-review-text", label), reviewBadge(item));
     list.append(row);
   });
   var note = element("p", "form-status review-feedback");

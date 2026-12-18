@@ -84,6 +84,8 @@ export interface StepRecord {
   thinking?: string;
   confidence?: Confidence;
   calibration?: CalibrationTag;
+  hint?: string;
+  earliestStepId?: string;
   written: boolean;
 }
 
@@ -103,6 +105,8 @@ export interface LessonState {
   checkedIds: string[];
   blockedStepId: string | null;
   proposed: { changeReason: string; goalNodeId: string; nodes: DraftNode[] } | null;
+  gradeHint?: string;
+  earliestStepId?: string;
   priorContext?: PriorContextItem[];
   reusedIds?: string[];
   records: LessonRecord[];
